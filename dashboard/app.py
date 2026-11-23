@@ -100,12 +100,14 @@ def load(folder, stamp):
         return d
     names = {"fsbi": "fsbi.csv", "inf": "inflation.csv", "strat": "strategies_monthly.csv", "trades": "strategies_trades.csv", "daily": "strategies_daily.csv", "lb": "leaderboard.csv",
              "sig": "signals.csv", "ssig": "strategy_signals.csv", "wret": "window_returns.csv", "xs": "sector_signals.csv", "port": "portfolios.csv", "regime": "regime.csv",
-             "imp": "feature_importance.csv", "ladder": "ladder.csv"}
+             "imp": "feature_importance.csv", "ladder": "ladder.csv", "risk_flag": "risk_flag.csv", "regime_port": "regime_portfolios.csv"}
     d = {k: rd(v) for k, v in names.items()}
     for k, v in {"ablation": "ablation.csv", "anchor": "anchor_test.csv", "comp": "component_tests.csv", "regtest": "region_tests.csv", "risk": "risk.csv", "attrib": "attribution.csv",
                  "sens": "sensitivity.csv", "score": "scorecard.csv", "econ_nat": "econ_national.csv", "econ_sec": "econ_sector_sales.csv", "econ_state": "econ_state.csv",
                  "econ_map": "econ_state_map.csv", "leads": "econ_leads.csv", "lead_prof": "econ_lead_profiles.csv", "sc_ic": "smallcap_ic.csv",
-                 "reversals": "reversals.csv", "macro_reads": "macro_reads.csv", "event": "fsbi_event.csv", "fi_grid": "fixed_income_grid.csv", "macro_ind": "macro_indicators.csv"}.items():
+                 "reversals": "reversals.csv", "macro_reads": "macro_reads.csv", "event": "fsbi_event.csv", "fi_grid": "fixed_income_grid.csv", "macro_ind": "macro_indicators.csv", "r_stress": "risk_stress.csv", "r_betas": "risk_betas.csv", "r_div": "risk_diversification.csv", "r_market": "risk_market.csv",
+                 "r_credit": "risk_credit.csv", "r_overlay": "risk_overlay.csv", "regime_s": "regime_strategies.csv", "regime_port_stats": "regime_portfolio_stats.csv",
+                 "mc_regime": "mc_regime.csv", "strat_div": "strategy_diversification.csv", "asym_test": "asym_test.csv", "asym_oos": "asym_oos.csv"}.items():
         d[k] = rd(v, dates=())
     d["meta"] = json.loads((p / "meta.json").read_text())
     if len(d["fsbi"]):
@@ -505,7 +507,8 @@ elif page.startswith("2"):
                 show(px.imshow(Mx, text_auto=".2f", color_continuous_scale="RdYlGn_r", zmin=0.7, zmax=1.3, aspect="auto"), height=390, title="Error vs nowcast as information is added (green beats it)",
                      coloraxis_showscale=False, xaxis_title="", yaxis_title="")
         with c2:
-            for title, key in (("Does removing FSBI hurt? (Clark-West p below 0.10 = FSBI helps)", "ablation"), ("With vs without FSBI, by benchmark", "anchor")):
+            for title, key in (("Does removing FSBI hurt? (Clark-West p below 0.10 = FSBI helps)", "ablation"), ("With vs without FSBI, by benchmark", "anchor"),
+                               ("Asymmetry: slope of the nowcast miss on FSBI above vs below trend", "asym_test"), ("Adding asymmetric FSBI inputs (above / below trend, breadth momentum)", "asym_oos")):
                 if has(D[key]):
                     t_ = D[key][D[key].target == target] if "target" in D[key] else D[key]
                     st.markdown(f"**{title}**"); st.dataframe(t_.round(3), hide_index=True, **WIDE)
@@ -659,7 +662,17 @@ elif page.startswith("3"):
                             lab_ += "'"
                         ids[n] = lab_
                     show(px.imshow(C.rename(index=ids, columns=ids), color_continuous_scale="RdBu", zmin=-1, zmax=1, aspect="auto"), height=520, title="How strategies move together (correlation of monthly returns)")
-                for title, key in (("Risk rules: stop-loss and volatility targeting", "risk"), ("FSBI version vs the same strategy without FSBI", "attrib")):
+                RPt, RPs = D["regime_port"], D["regime_port_stats"]
+                if has(RPt) and has(RPs):
+                    st.markdown("**Risk-aware portfolios:** equity-sensitive strategies cut to half size, or the portfolio's equity beta hedged, in FSBI-stress windows")
+                    rp = RPt[(RPt.date >= t0) & (RPt.date <= t1)].set_index("date").dropna(how="all"); c1, c2 = st.columns([1.4, 1])
+                    if len(rp):
+                        show(time_axes(px.line((1 + rp.fillna(0)).cumprod(), labels={"value": "growth of $1", "variable": ""}, title="FSBI window to FSBI window", color_discrete_sequence=[GREY, ORANGE, NAVY])).add_hline(y=1, line_color=GREY), c1, height=320)
+                    c2.dataframe(RPs.set_index("portfolio").T.round(3), **WIDE)
+                    if has(D["mc_regime"]):
+                        st.dataframe(D["mc_regime"].round(2), hide_index=True, **WIDE)
+                        st.caption("Monte Carlo over 12 FSBI windows: a plain bootstrap, a regime-switching version where stress and calm windows follow their observed persistence, and a stress scenario drawn from stress windows only.")
+                for title, key in (("Risk rules: stop-loss, volatility targeting and the FSBI stress flag", "risk"), ("FSBI version vs the same strategy without FSBI", "attrib")):
                     if has(D[key]):
                         st.markdown(f"**{title}**"); st.dataframe(D[key].round(3), hide_index=True, **WIDE)
     st.divider()
@@ -712,6 +725,12 @@ elif page.startswith("3"):
                      "Inconclusive": "it made money, but no more than luck would explain.", "Negative": "it lost money in the design period."}[lr.Verdict]
             live = f" Since {DESIGN_END:%b %Y} (live) its Sharpe is {lr['Sharpe (holdout)']:.2f}." if "Sharpe (holdout)" in lr and pd.notna(lr["Sharpe (holdout)"]) else ""
             st.info(f"**{lr.Verdict}** · rank {rank_} of {len(LBD)} by Sharpe ({lr.Sharpe:.2f}, {int(lr.trades)} trades, adjusted p = {lr['Holm p']:.3f}): {plain}{live}")
+        RG = D["regime_s"]
+        if has(RG) and (RG.strategy == strat).any():
+            rg = RG[RG.strategy == strat].iloc[0]
+            st.markdown(f"**Under FSBI stress** (demand surprise below zero and state breadth falling): {fnum(rg['mean, stress (%)'], '{:+.2f}%')} per window in {int(rg['windows, stress'])} stress windows vs "
+                        f"{fnum(rg['mean, calm (%)'], '{:+.2f}%')} in calm ones (p = {fnum(rg['p'], '{:.2f}')}); slope on SPY {fnum(rg['SPY beta, down windows'])} in falling markets vs {fnum(rg['SPY beta, up windows'])} in rising ones"
+                        + (f"; a COVID-size equity fall implies {fnum(rg['implied loss in a COVID-size equity fall (%)'], '{:+.1f}%')}." if pd.notna(rg.get('implied loss in a COVID-size equity fall (%)')) else "."))
     selection(Family=fam, Strategy=strat.split(". ", 1)[0] if ". " in strat[:5] else strat[:30], Charts=f"{t0:%b %Y} to {t1:%b %Y}", Position=f"${POSITION:,.0f}")
     tab_bt, tab_lab, tab_proj = st.tabs(["Backtest", "Signal thresholds", "Monte Carlo projection"])
     lab = {"ret": None, "pos": None, "now_pos": None, "now_text": None, "bench": None, "pos_label": None}
@@ -817,7 +836,10 @@ elif page.startswith("3"):
         if len(ret) < 6:
             st.info("The projection needs at least 6 months of results in the timeline.")
         else:
-            c1, c2, c3 = st.columns(3); horizon = c1.slider("Months ahead", 3, 24, 12, key="mc_h"); sims = c2.slider("Simulations", 500, 5000, 2000, 500, key="mc_n")
+            c1, c2, c3, c4 = st.columns([1, 1, 1, 1.3]); horizon = c1.slider("Months ahead", 3, 24, 12, key="mc_h"); sims = c2.slider("Simulations", 500, 5000, 2000, 500, key="mc_n")
+            RF = D["risk_flag"].set_index("date").flag if has(D["risk_flag"]) else pd.Series(dtype=float)
+            scen = c4.radio("Scenario", ["All months", "FSBI stress months only", "Calm months only"], key=f"mc_scen_{k_}", disabled=RF.empty,
+                            help="FSBI stress: the month's FSBI demand surprise was below zero and the share of states with growing sales fell over three months (notebook 2.5 and 4.4).")
             can_cond = lab["pos"] is not None and lab["now_pos"] is not None
             cond = c3.checkbox("Use only months with today's position", value=can_cond, disabled=not can_cond, key=f"mc_cond_{k_}")
             sample = ret
@@ -827,6 +849,12 @@ elif page.startswith("3"):
                     sample = same; st.caption(f"Resampling {len(same)} past months that had today's position.")
                 else:
                     st.caption(f"Only {len(same)} months had today's position; using all months.")
+            if scen != "All months" and len(RF):
+                want = 1.0 if scen.startswith("FSBI stress") else 0.0; sub = sample[RF.reindex(sample.index) == want]
+                if len(sub) >= 4:
+                    sample = sub; st.caption(f"{scen}: resampling {len(sub)} months.")
+                else:
+                    st.caption(f"Only {len(sub)} months match '{scen}'; the scenario is ignored.")
             rng = np.random.default_rng(7); vals = sample.values; n = len(vals); block = 3; paths = np.empty((sims, horizon))
             for i in range(sims):
                 idx = np.concatenate([np.arange(s, s + block) % n for s in rng.integers(0, n, horizon // block + 1)])[:horizon]
@@ -840,7 +868,8 @@ elif page.startswith("3"):
             c1.metric("Median outcome", f"{np.median(end):+.1f}%"); c2.metric("Chance of a loss", f"{(end < 0).mean():.0%}")
             c3.metric("Bad case (5%)", f"{np.percentile(end, 5):+.1f}%", f"${POSITION * np.percentile(end, 5) / 100:+,.0f} on ${POSITION:,.0f}", delta_color="off"); c4.metric("Good case (95%)", f"{np.percentile(end, 95):+.1f}%")
             show(fig, height=400, title=f"Range of outcomes over the next {horizon} months ({sims:,} simulations)", xaxis_title="months ahead", yaxis_title="cumulative return (%)")
-            st.caption("Resamples this strategy's own monthly results in 3-month blocks. It assumes the future looks like the past: it shows the spread of outcomes, not proof of an edge.")
+            st.caption("Resamples this strategy's own monthly results in 3-month blocks. It assumes the future looks like the past: it shows the spread of outcomes, not proof of an edge. "
+                       "The stress scenario asks what a year of persistent small-business weakness would look like for this strategy.")
 
 # ================================================================== 4. economic signals
 elif page.startswith("4"):
@@ -854,7 +883,7 @@ elif page.startswith("4"):
                         title=title, labels={"ratio": "error with FSBI ÷ error without", "target": ""}).add_vline(x=1, line_dash="dash", line_color=INK), where, height=140 + 30 * len(t_))
     N, S, P, MP, LD, LP, IC, MR, EVT, MI = D["econ_nat"], D["econ_sec"], D["econ_state"], D["econ_map"], D["leads"], D["lead_prof"], D["sc_ic"], D["macro_reads"], D["event"], D["macro_ind"]
     selection(Period=f"{t0:%b %Y} to {t1:%b %Y}", Latest_FSBI_month=f"{LIVE_M:%b %Y}", Tests=f"design period, before {DESIGN_END:%b %Y}")
-    tabs = st.tabs(["Macro series: leads and lags", "Market assets", "Retail sales by store type", "States", "Small-cap sectors", "CPI components and regions", "Composite indicators", "Nowcast gains", "Release-day reaction"])
+    tabs = st.tabs(["Macro series: leads and lags", "Market assets", "Retail sales by store type", "States", "Small-cap sectors", "CPI components and regions", "Composite indicators", "Nowcast gains", "Release-day reaction", "Risk management"])
     with tabs[0]:
         if has(LD):
             measures = list(dict.fromkeys(LD["FSBI measure"]))
@@ -947,6 +976,52 @@ elif page.startswith("4"):
             st.caption("Same-day price move regressed on the FSBI transaction-growth surprise. No reaction and a ratio near 1 indicate the release is not yet treated as market news.")
         else:
             empty_note("No release-day study in this export (notebook section 3.10).")
+    with tabs[9]:
+        RS_, RB_, RD_, RM_, RC_, RO_ = D["r_stress"], D["r_betas"], D["r_div"], D["r_market"], D["r_credit"], D["r_overlay"]
+        if not has(RS_):
+            empty_note("No risk-management results in this export (notebook section 2.5).")
+        else:
+            st.markdown("**Stress library: COVID peak-to-trough fall in sales and months to recover**")
+            lvl_r = st.radio("Level", [l for l in ("Sector", "Sub-sector", "State", "Metro") if l in set(RS_.level)], horizontal=True, key="risk_level")
+            sl = RS_[RS_.level == lvl_r].sort_values("drawdown (%)")
+            c1, c2 = st.columns([1.3, 1])
+            show(px.bar(sl, x="drawdown (%)", y="series", orientation="h", color="months to recover", color_continuous_scale="OrRd", title=f"{lvl_r}: fall in sales, Feb 2020 to trough (colour: months to recover)",
+                        labels={"series": ""}), c1, height=160 + 22 * len(sl))
+            c2.dataframe(sl.drop(columns=["level"]), hide_index=True, **WIDE, height=min(700, 60 + 35 * len(sl)))
+            if has(RB_):
+                st.markdown("**Downside vs upside sensitivity to national FSBI** (slope in weak vs strong national months, COVID excluded)")
+                lb_ = RB_[RB_.level == ("Sector" if lvl_r == "Sub-sector" else lvl_r)] if (RB_.level == ("Sector" if lvl_r == "Sub-sector" else lvl_r)).any() else RB_
+                show(px.scatter(lb_, x="upside beta", y="downside beta", hover_name="series", text=lb_.series.str[:14] if len(lb_) <= 16 else None, color_discrete_sequence=[NAVY],
+                                title="Above the diagonal: falls more in slowdowns than it gains in booms").add_shape(type="line", x0=-1, y0=-1, x1=3, y1=3, line=dict(dash="dot", color=GREY)), height=420)
+            if has(RD_):
+                st.dataframe(RD_.round(3), hide_index=True, **WIDE)
+                st.caption("Share of states with falling sales and average correlation between states, in weak and strong national months.")
+            if has(RM_):
+                st.markdown("**Market risk: FSBI signal on FSBI day vs the next window's volatility and maximum drawdown**")
+                tt = RM_.assign(col=RM_.asset + " " + RM_["risk measure"].str.split(" ").str[0]).pivot_table(index="FSBI signal", columns="col", values="t-stat", aggfunc="first")
+                show(px.imshow(tt, color_continuous_scale="RdBu_r", zmin=-4, zmax=4, aspect="auto", text_auto=".1f", labels={"x": "", "y": "", "color": "t"}), height=200 + 40 * len(tt),
+                     title="t-statistic (controls for the previous window's volatility; a negative t on drawdown means a deeper drawdown)", xaxis_tickangle=-35)
+            if has(RC_):
+                st.markdown("**Credit risk: FSBI this quarter vs next quarter's change in bank credit measures** (descriptive, few quarters)")
+                st.dataframe(RC_.sort_values("p").round(3), hide_index=True, **WIDE)
+            if has(RO_):
+                st.markdown("**Risk overlay: half exposure when FSBI flags elevated risk**")
+                st.dataframe(RO_.round(3), hide_index=True, **WIDE)
+            RG_, SD_ = D["regime_s"], D["strat_div"]
+            if has(RG_):
+                st.markdown("**The trading strategies under FSBI stress** (the SPY overlay's flag applied to every strategy)")
+                fr = RG_.groupby("family")[["mean, stress (%)", "mean, calm (%)"]].mean().reset_index().melt(id_vars="family", var_name="windows", value_name="mean return (%)")
+                c1, c2 = st.columns([1.3, 1])
+                show(px.bar(fr, x="mean return (%)", y="family", color="windows", barmode="group", orientation="h", color_discrete_sequence=[RED, NAVY], title="Average return per FSBI window, by family",
+                            labels={"family": ""}), c1, height=200 + 30 * fr.family.nunique())
+                with c2:
+                    if has(SD_):
+                        st.dataframe(SD_.round(2), hide_index=True, **WIDE)
+                        st.caption("Correlation between strategies and the number of independent bets in stress vs calm windows.")
+                    worst = RG_.sort_values("implied loss in a COVID-size equity fall (%)").head(6)[["strategy", "SPY beta, down windows", "SPY beta, up windows", "implied loss in a COVID-size equity fall (%)"]]
+                    st.dataframe(worst.round(2), hide_index=True, **WIDE); st.caption("Largest losses implied by each strategy's down-market slope in an equity fall the size of February to March 2020.")
+            how_to_read("Stress library: the COVID shock is the only severe, fully observed stress in FSBI; its fall and recovery by segment are ready-made severity and recovery assumptions for a portfolio with that mix. "
+                        "Market-risk tests use Newey-West errors, a circular-shift check and a Holm adjustment across all tests. Overlay rules were fixed before testing; the placebo compares them with random flags of the same frequency.")
     with tabs[1]:
         if SIG.empty or WRET.empty:
             empty_note("No signals or returns in this export.")

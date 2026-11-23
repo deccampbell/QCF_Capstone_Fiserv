@@ -20,9 +20,10 @@ def check(at, label, min_charts=1):
     charts = at.get("plotly_chart"); empty = [json.loads(c.proto.spec).get("layout", {}).get("title", {}).get("text", "?") for c in charts if not chart_has_data(c)]
     status = "OK" if not errs and not empty and len(charts) >= min_charts else f"PROBLEM errors={str(errs)[:300]} empty_charts={empty} n_charts={len(charts)}"
     print(f"{label}: {status} | charts {len(charts)}, tables {len(at.dataframe)}, metrics {len(at.metric)}"); assert status == "OK", label
-at = AppTest.from_file("app.py", default_timeout=180).run(); check(at, "p0 overview (default page)", 0)
+at = AppTest.from_file("app.py", default_timeout=180).run(); check(at, "p1 default page", 1)
+at.radio(key="page").set_value("2. Inflation forecasts").run()
 rel = [d.value for d in at.dataframe if "When" in d.value.columns]
-assert rel and len(rel[0]) >= 4, "release calendar missing from the overview"
+assert rel and len(rel[0]) >= 4, "release calendar missing from the inflation page"
 print("release calendar:", rel[0][["Release", "Days left", "When"]].to_dict("records"))
 md = " ".join(m.value for m in at.markdown)
 assert "Last month" in md, "previous-month check missing from the forecast cards"
@@ -52,18 +53,16 @@ for fam in fams:
 
 # ---- pages and components added in the merged dashboard
 at = AppTest.from_file("app.py", default_timeout=180).run()
-for pg, n in (("4. Economic applications", 3), ("5. Signal lab", 4), ("6. Findings", 0)):
-    at.radio(key="page").set_value(pg).run(); check(at, pg, n)
-at.radio(key="page").set_value("5. Signal lab").run()
+assert len(at.radio(key="page").options) == 4, "dashboard should have four pages"
+at.radio(key="page").set_value("4. Economic applications").run(); check(at, "p4 default", 3)
+for lv in list(at.radio(key="risk_level").options):
+    at.radio(key="risk_level").set_value(lv).run(); check(at, f"p4 risk stress {lv}", 3)
 for sig in list(at.selectbox(key="lab_signal").options)[:12]:
     at.selectbox(key="lab_signal").set_value(sig).run(); check(at, f"lab signal {sig[:50]}", 2)
 for w in at.selectbox(key="lab_window").options:
     at.selectbox(key="lab_window").set_value(w).run(); check(at, f"lab window {w}", 2)
-for tg in at.radio(key="rel_target").options:
-    for src in at.radio(key="rel_source").options:
-        at.radio(key="rel_target").set_value(tg); at.radio(key="rel_source").set_value(src).run(); check(at, f"release {tg} / {src[:20]}", 2)
-for s in at.selectbox(key="xs_signal").options:
-    at.selectbox(key="xs_signal").set_value(s).run(); check(at, f"xs {s[:50]}", 3)
+for lg in (1, 3):
+    at.slider(key="lab_lag").set_value(lg).run(); check(at, f"lab lag {lg}", 2)
 at.radio(key="page").set_value("2. Inflation forecasts").run()
 for v in list(at.selectbox(key="imp_view").options):
     at.selectbox(key="imp_view").set_value(v).run(); check(at, f"importance {v}", 4)
@@ -92,3 +91,15 @@ for msr in list(at.selectbox(key="lead_measure").options):
 titles = [json.loads(c.proto.spec).get("layout", {}).get("title", {}).get("text", "") for c in at.get("plotly_chart")]
 assert any("sector returns" in t for t in titles), "small-cap leading-indication chart missing"
 print("ALL DASHBOARD CHECKS PASSED")
+
+# ---- FSBI stress scenario in the Monte Carlo tab, and the stress line on the drill-down
+at = AppTest.from_file("app.py", default_timeout=180).run()
+at.radio(key="page").set_value("3. Trading strategies").run()
+scen = [r for r in at.radio if str(r.key).startswith("mc_scen_")]
+assert scen, "Monte Carlo scenario selector missing"
+for opt in list(scen[0].options):
+    scen[0].set_value(opt).run(); check(at, f"p3 Monte Carlo scenario: {opt}", 3)
+    scen = [r for r in at.radio if str(r.key).startswith("mc_scen_")]
+md = " ".join(m.value for m in at.markdown)
+assert "Under FSBI stress" in md, "FSBI stress line missing from the strategy drill-down"
+print("ALL STRESS-SCENARIO CHECKS PASSED")
