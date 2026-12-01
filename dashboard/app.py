@@ -1,4 +1,6 @@
-"""FSBI Insights: small-business data -> inflation forecasts, economic signals and trading strategies.
+"""FSBI Insights: a summary of the notebook's results for Fiserv (inflation forecasts, alternative-data uses, risk signals, trading backtests).
+
+The dashboard reports results; it does not re-estimate them. Filters choose what each chart shows.
 
 Reads only the files written by the notebook's last cell (Data/processed/dashboard/). Run:
     pip install streamlit plotly
@@ -76,7 +78,7 @@ GLOSSARY = {
     "Granger test": "Do past values of FSBI help predict a series beyond that series' own past? Run in both directions.",
     "IC": "Information coefficient: the rank correlation between a signal and the next period's returns across assets.",
 }
-PAGE_LABEL = {"1. FSBI explorer": "FSBI trends", "2. Inflation forecasts": "Inflation predictions", "3. Trading strategies": "Trading results", "4. Economic applications": "FSBI correlations"}
+PAGE_LABEL = {"0. Summary": "Summary for Fiserv", "1. FSBI explorer": "FSBI trends", "2. Inflation forecasts": "Inflation predictions", "3. Trading strategies": "Trading results", "4. Economic applications": "FSBI correlations"}
 HIST, NOWCAST, KALSHI, SELECTED = "First print (history)", "Cleveland nowcast", "Kalshi median", "Online-selected (with FSBI)"
 TARGETS = ["CPI", "core CPI", "PCE", "core PCE"]; KEY_OF = {"CPI": "cpi", "core CPI": "core_cpi", "PCE": "pce", "core PCE": "core_pce"}
 
@@ -99,15 +101,16 @@ def load(folder, stamp):
                 d[c] = pd.to_datetime(d[c])
         return d
     names = {"fsbi": "fsbi.csv", "inf": "inflation.csv", "strat": "strategies_monthly.csv", "trades": "strategies_trades.csv", "daily": "strategies_daily.csv", "lb": "leaderboard.csv",
-             "sig": "signals.csv", "ssig": "strategy_signals.csv", "wret": "window_returns.csv", "xs": "sector_signals.csv", "port": "portfolios.csv", "regime": "regime.csv",
+             "sig": "signals.csv", "ssig": "strategy_signals.csv", "wret": "window_returns.csv", "xs": "sector_signals.csv", "port": "portfolios.csv", "port_live": "portfolios_live.csv", "maxret_w": "maxret_weights.csv", "regime": "regime.csv",
              "imp": "feature_importance.csv", "ladder": "ladder.csv", "risk_flag": "risk_flag.csv", "regime_port": "regime_portfolios.csv"}
     d = {k: rd(v) for k, v in names.items()}
     for k, v in {"ablation": "ablation.csv", "anchor": "anchor_test.csv", "comp": "component_tests.csv", "regtest": "region_tests.csv", "risk": "risk.csv", "attrib": "attribution.csv",
                  "sens": "sensitivity.csv", "score": "scorecard.csv", "econ_nat": "econ_national.csv", "econ_sec": "econ_sector_sales.csv", "econ_state": "econ_state.csv",
-                 "econ_map": "econ_state_map.csv", "leads": "econ_leads.csv", "lead_prof": "econ_lead_profiles.csv", "sc_ic": "smallcap_ic.csv",
+                 "econ_map": "econ_state_map.csv", "leads": "econ_leads.csv", "leads_best": "econ_leads_best.csv", "lead_prof": "econ_lead_profiles.csv", "sc_ic": "smallcap_ic.csv",
                  "reversals": "reversals.csv", "macro_reads": "macro_reads.csv", "event": "fsbi_event.csv", "fi_grid": "fixed_income_grid.csv", "macro_ind": "macro_indicators.csv", "r_stress": "risk_stress.csv", "r_betas": "risk_betas.csv", "r_div": "risk_diversification.csv", "r_market": "risk_market.csv",
                  "r_credit": "risk_credit.csv", "r_overlay": "risk_overlay.csv", "regime_s": "regime_strategies.csv", "regime_port_stats": "regime_portfolio_stats.csv",
-                 "mc_regime": "mc_regime.csv", "strat_div": "strategy_diversification.csv", "asym_test": "asym_test.csv", "asym_oos": "asym_oos.csv"}.items():
+                 "mc_regime": "mc_regime.csv", "strat_div": "strategy_diversification.csv", "asym_test": "asym_test.csv", "asym_oos": "asym_oos.csv",
+                 "patterns": "patterns.csv", "r_evt": "risk_evt.csv", "r_regional": "risk_regional.csv", "r_mix": "risk_mix_stress.csv", "shrink": "shrinkage.csv", "shrunk_state": "shrunk_state.csv", "e7_grid": "e7_grid.csv"}.items():
         d[k] = rd(v, dates=())
     d["meta"] = json.loads((p / "meta.json").read_text())
     if len(d["fsbi"]):
@@ -209,6 +212,30 @@ def scorecard(sc):
         st.markdown(f"<div class='signal-row'><b>{r[use_col]}</b> {dot}<br>{r.get('result', '')}<br><span class='small'>Evidence: {ev}</span></div>", unsafe_allow_html=True)
 
 
+
+SECTION_GROUP = {"2": "Exploratory analysis and risk", "3": "Inflation forecasting", "4": "Alternative-data uses", "5": "Trading"}
+def sc_group(label):
+    return SECTION_GROUP.get(str(label)[:1], "Other")
+
+
+def key_results(prefixes, page_name, n=6, title="Key results from the notebook", all_prefixes=None):
+    """Top of every page: the notebook's own scorecard rows for this page's sections, and the cross-cutting patterns that explain them."""
+    sc, pt = D.get("score", pd.DataFrame()), D.get("patterns", pd.DataFrame())
+    with st.container(border=True):
+        st.markdown(f"**{title}**")
+        if has(sc):
+            use_col = sc.columns[0]; lab_ = sc[use_col].astype(str)
+            rows = sc[lab_.str.startswith(tuple(prefixes))]; allr = sc[lab_.str.startswith(tuple(all_prefixes or prefixes))]
+            for _, r in rows.head(n).iterrows():
+                st.markdown(f"<div class='signal-row'><b>{r[use_col]}</b> {evidence_dot(str(r.get('evidence', '')))}<br>{r.get('result', '')}</div>", unsafe_allow_html=True)
+            if len(allr) > min(n, len(rows)):
+                with st.expander(f"All {len(allr)} results for this page"):
+                    scorecard(allr)
+        if has(pt):
+            rel = pt[pt["dashboard page"].astype(str).str.contains(page_name, regex=False)]
+            if len(rel):
+                st.markdown("<span class='small'>Patterns behind these results: " + " · ".join(f"<b>{p}</b>" for p in rel.pattern) + " (see the Summary page)</span>", unsafe_allow_html=True)
+
 asset_name = lambda a: a.replace("basket:", "").replace("spread:", "").replace("banks:", "banks ")
 
 
@@ -220,7 +247,7 @@ st.sidebar.divider()
 with st.sidebar.expander("Data folder"):
     folder = st.text_input("Folder written by the notebook", str(DEFAULT), key="folder")
 if not (Path(folder) / "fsbi.csv").exists() or not (Path(folder) / "meta.json").exists():
-    st.error(f"No dashboard data found in `{folder}`. Run the notebook through its last cell (section 7), or set the folder under **Advanced** in the sidebar.")
+    st.error(f"No dashboard data found in `{folder}`. Run the notebook through its last cell (section 8), or set the folder under **Advanced** in the sidebar.")
     st.stop()
 D = load(folder, (Path(folder) / "meta.json").stat().st_mtime); meta = D["meta"]
 TODAY = pd.Timestamp.now().normalize()
@@ -266,9 +293,9 @@ if SCHED:
         st.sidebar.markdown(f"**Next release:** {s_} {pill(d_, fsbi=s_.startswith('Fiserv'))}", unsafe_allow_html=True)
 st.sidebar.divider()
 start_m, end_m = st.sidebar.select_slider("Timeline", options=months, value=(months[max(0, len(months) - 61)], months[-1]), key="timeline",
-                                          help="Limits every time chart and every statistic computed in the dashboard to these months.")
+                                          help="Limits the time charts to these months. Test statistics are the notebook's and do not change.")
 t0, t1 = pd.Timestamp(start_m), pd.Timestamp(end_m)
-POSITION = st.sidebar.number_input("Position size ($)", value=10000, step=1000, min_value=0, key="position", help="Used to express strategy results in dollars.")
+POSITION = 10000     # dollar figures are quoted per $10,000, as in the notebook
 with st.sidebar.expander("Glossary"):
     for k_, v_ in GLOSSARY.items():
         st.markdown(f"**{k_}** · {v_}")
@@ -307,8 +334,63 @@ def forecast_card(r, where, compact=False):
                         f"<b style='color:{RED if miss > 0 else NAVY}'>{miss:+.2f} pp</b></span>", unsafe_allow_html=True)
 
 
+# ================================================================== 0. Summary
+if page.startswith("0"):
+    header("FSBI results summary", f"What the Fiserv Small Business Index adds to inflation forecasts, activity reads, risk management and trading, from the notebook run of {meta['updated']}.")
+    F = D["fsbi"]; nat_ = F[F.level == "National"]; LBD = D["lb"]; SC = D.get("score", pd.DataFrame()); PT = D.get("patterns", pd.DataFrame())
+    k = st.columns(5)
+    v_ = with_measure(nat_, "sales_index", "YoY %").dropna(subset=["value"])
+    if len(v_):
+        k[0].metric(f"Small-business sales, {LIVE_M:%b %Y}", f"{v_.value.iloc[-1]:+.1f}% YoY", f"{v_.value.iloc[-1] - v_.value.iloc[-2]:+.1f} pp vs prior month", delta_color="off")
+    if len(CUR):
+        c0 = CUR.iloc[0]; k[1].metric(f"{c0.target} forecast, {pd.Timestamp(c0.month):%b %Y}", f"{c0['forecast']:.2f}% MoM", f"{c0['forecast'] - c0['Cleveland nowcast']:+.2f} pp vs nowcast", delta_color="off")
+    EN = D.get("econ_nat", pd.DataFrame())
+    if has(EN) and "ratio vs naive" in EN:
+        nb_ = int(((EN.ratio < 1) & (EN["ratio vs naive"] < 1)).sum()); k[2].metric("Activity series FSBI reads better", f"{nb_} of {len(EN.dropna(subset=['ratio']))}"); k[2].caption("than both the public model and the 12-month mean")
+    RM, RC = D.get("r_market", pd.DataFrame()), D.get("r_credit", pd.DataFrame())
+    if has(RM) or has(RC):
+        nr = int((RM.get("Holm p", pd.Series(dtype=float)) < 0.10).sum() + (RC.get("Holm p", pd.Series(dtype=float)) < 0.10).sum())
+        k[3].metric("Risk links surviving correction", f"{nr} of {len(RM) + len(RC)}"); k[3].caption("market and credit tests, Holm-adjusted")
+    if has(LBD):
+        k[4].metric("Strategies significant", f"{int((LBD['Holm p'] < 0.10).sum())} of {len(LBD)}"); k[4].caption(f"after correction; best Sharpe {LBD.Sharpe.max():.2f} (design period)")
+    st.markdown("<span class='small'>Every figure on this page is read from the notebook's export. Changing a filter changes what is shown, not how it was estimated.</span>", unsafe_allow_html=True)
+
+    st.subheader("Seven patterns behind the results")
+    st.caption("The same mechanisms explain results across very different tests. Each pattern lists where it shows up, this run's evidence, why it holds and what it means for Fiserv.")
+    if has(PT):
+        areas = ["FSBI trends", "Inflation predictions", "Trading results", "FSBI correlations"]
+        pick = (st.pills("Show patterns relevant to", areas, selection_mode="multi", default=areas, key="sum_areas") if hasattr(st, "pills")
+                else st.multiselect("Show patterns relevant to", areas, default=areas, key="sum_areas"))
+        pt = PT[PT["dashboard page"].astype(str).apply(lambda p: any(a in p for a in (pick or areas)))]
+        cols = st.columns(2)
+        for j, (_, r) in enumerate(pt.iterrows()):
+            with cols[j % 2].container(border=True):
+                st.markdown(f"<span class='card-title'>{r.pattern}</span>", unsafe_allow_html=True)
+                st.markdown(f"**Why.** {r.why}")
+                st.markdown(f"**For Fiserv.** {r['what it means for Fiserv']}")
+                st.markdown(f"<span class='small'><b>Evidence this run:</b> {r['evidence this run']}<br><b>Where:</b> {r['where it shows up']}</span>", unsafe_allow_html=True)
+    else:
+        empty_note("Rerun the notebook to export the pattern table (patterns.csv).")
+
+    if has(SC):
+        st.subheader("Results by area")
+        use_col = SC.columns[0]; SCg = SC.assign(area=SC[use_col].map(sc_group), tag=SC.evidence.astype(str).map(lambda e: re.sub("<[^>]+>", "", evidence_dot(e))))
+        c1, c2 = st.columns([1.1, 1])
+        cnt = SCg.groupby(["area", "tag"]).size().reset_index(name="results")
+        show(px.bar(cnt, x="results", y="area", color="tag", orientation="h", color_discrete_map={"Significant": GREEN, "Descriptive": NAVY, "Not significant": GREY},
+                    title="Notebook results by area and strength of evidence", category_orders={"area": list(SECTION_GROUP.values())}), c1, height=300, yaxis_title="")
+        with c2:
+            area = st.selectbox("Area", list(dict.fromkeys(SCg.area)), key="sum_area")
+            ev_pick = st.multiselect("Evidence", ["Significant", "Descriptive", "Not significant"], default=["Significant", "Descriptive"], key="sum_ev")
+        sel = SCg[(SCg.area == area) & SCg.tag.isin(ev_pick or ["Significant", "Descriptive", "Not significant"])]
+        selection(Area=area, Evidence=short_list(ev_pick or ["all"], 3), Results=len(sel))
+        scorecard(sel.drop(columns=["area", "tag"])) if len(sel) else empty_note("No results in this area match the evidence filter.")
+    if SCHED:
+        with st.expander("Upcoming releases"):
+            rr = release_rows(); st.dataframe(rr.drop(columns=["Days left"]), hide_index=True, **WIDE)
+
 # ================================================================== 1. FSBI explorer
-if page.startswith("1"):
+elif page.startswith("1"):
     header("FSBI trends", f"Small-business sales, transactions and ticket through {LIVE_M:%B %Y}, by sector, sub-sector, region and state.")
     F = D["fsbi"]; METRIC = {"Sales": "sales_index", "Transactions": "txn_index", "Ticket (sales per transaction)": "ticket_index"}
     hc = st.columns(6); nat_ = F[F.level == "National"]
@@ -318,6 +400,8 @@ if page.startswith("1"):
             if len(v_) >= 2:
                 hc[2 * j + q].metric(f"{lbl.split(' (')[0]}, {unit}", f"{v_.value.iloc[-1]:+.1f}%", f"{v_.value.iloc[-1] - v_.value.iloc[-2]:+.1f} pp", help="Change from the prior month's reading.")
     st.caption(f"National index, {LIVE_M:%B %Y}. Sales: card spending. Transactions: number of purchases. Ticket: sales per transaction.")
+    key_results(("2.1", "2.2", "2.3", "2.4", "4.4 Shrink"), "FSBI trends", title="What the trends show (notebook sections 2 and 4.4)")
+    st.markdown("<span class='small'>Single-month state and sub-sector readings partly reverse the next month; prefer the 3-month or year-on-year measure, or the reversal-adjusted map on the States tab.</span>", unsafe_allow_html=True)
     MEASURE_LABEL = {"Index": "Index level", "MoM %": "Month on month %", "YoY %": "Year on year %", "3-month annualised %": "3-month annualised %"}
     regions = list(meta["regions"]); sectors = sorted(F.loc[F.level == "Sector", "name"].unique()); subsectors = sorted(F.loc[F.level == "Subsector", "name"].unique())
     levels = [l for l in ["National", "Sector", "Subsector", "Region", "State", "Region x sector"] if (F.level == l).any()]
@@ -374,6 +458,13 @@ if page.startswith("1"):
             show(px.imshow(hm, color_continuous_scale="RdBu", zmin=-lim, zmax=lim, aspect="auto", labels={"color": bm, "x": "", "y": ""}, title=f"{metric.split(' (')[0]} by sector and month ({MEASURE_LABEL[bm].lower()})"), height=420)
         else:
             empty_note("Year-on-year needs 12 months of history before the first month shown.")
+        SS_ = D.get("shrunk_state", pd.DataFrame())
+        if has(SS_):
+            with st.expander("Expected next-month sales growth by state, after adjusting for reversal (notebook 4.4)"):
+                vc = SS_.columns[1]
+                show(px.choropleth(SS_, locations="state", locationmode="USA-states", color=vc, scope="usa", color_continuous_scale="RdBu", color_continuous_midpoint=0,
+                                   title="Pooled walk-forward forecast from last month, the 3-month mean and the trailing mean"), height=400)
+                st.caption("A single month of state data partly reverses the next month, so this map pulls each state's latest reading toward its recent average. Use it, not the raw monthly map, for a view of where local demand is heading.")
     with tab_reg:
         R = D["regime"]
         r = R[(R.date >= t0) & (R.date <= t1)].dropna(subset=["demand_pull", "supply_squeeze"], how="all") if has(R) else pd.DataFrame()
@@ -393,14 +484,12 @@ if page.startswith("1"):
 # ================================================================== 2. inflation forecasts
 elif page.startswith("2"):
     header("Inflation predictions", "First-print CPI, core CPI, PCE and core PCE forecasts from FSBI, against the Cleveland Fed nowcast and Kalshi.")
+    key_results(("3.",), "Inflation predictions", title="What the forecasting tests show (notebook section 3)")
     I = D["inf"]; oos = I[I.model != HIST]
-    c1, c2, c3 = st.columns([2, 1, 1.4])
+    c1, c2 = st.columns([2, 1.4])
     target = c1.radio("Target", TARGETS, horizontal=True, key="p2_target"); freq2 = c2.radio("Measure", ["MoM", "YoY"], horizontal=True, key="p2_freq", help="Month on month or year on year.")
     fcol, acol = ("forecast", "actual") if freq2 == "MoM" else ("forecast_yoy", "actual_yoy")
-    with c3.popover("Uncertainty settings"):
-        unc_opts = sorted(oos.model.unique()); unc_default = next((m for m in (SELECTED, "Ridge") if m in unc_opts), unc_opts[0])
-        unc_model = st.selectbox("Intervals use the past errors of", unc_opts, index=unc_opts.index(unc_default), key="p2_unc")
-        level = st.select_slider("Interval width", options=[80, 90, 95], value=90, key="p2_level", format_func=lambda v: f"{v}%")
+    unc_opts = sorted(oos.model.unique()); unc_model = next((m for m in (SELECTED, "Ridge") if m in unc_opts), unc_opts[0]); level = 90   # intervals from the selected forecast's past errors, as in the notebook
     zq = Z[level]
     def errors(tg, freq, model=None):
         g = oos[(oos.target == tg) & (oos.model == (model or unc_model))]
@@ -562,6 +651,7 @@ elif page.startswith("2"):
 # ================================================================== 3. trading strategies
 elif page.startswith("3"):
     header("Trading results", "FSBI strategies by family, on one set of costs and significance tests, with a drill-down for each strategy.")
+    key_results(("5.1", "5.2", "5.3", "5.4", "5.6"), "Trading results", n=6, title="What the backtests show (notebook section 5)", all_prefixes=("5.",))
     T, TR, LBD, WRET = D["strat"], D["trades"], D["lb"], D["wret"]
     if T.empty:
         empty_note("No strategies in this export."); st.stop()
@@ -652,7 +742,18 @@ elif page.startswith("3"):
                     c1, c2 = st.columns([1.4, 1])
                     show(time_axes(px.line((1 + pp.fillna(0)).cumprod(), labels={"value": "growth of $1", "variable": ""}, title="Combined portfolios (weights set in advance)")).add_hline(y=1, line_color=GREY), c1, height=340)
                     c2.dataframe(pd.DataFrame({c: metrics(pp[c]) for c in pp}).T.round(2), **WIDE)
-                    c2.caption("The family-balanced portfolio is the single pre-specified test of whether FSBI, used every way here, makes money.")
+                    c2.caption("The return-maximizing portfolio is the combined portfolio: walk-forward mean-variance with shrunk returns, caps and cash. "
+                               "The family-balanced portfolio is the single pre-specified test of whether FSBI, used every way here, makes money.")
+                PL_, MW_ = D.get("port_live", pd.DataFrame()), D.get("maxret_w", pd.DataFrame())
+                if has(PL_) or has(MW_):
+                    c1, c2 = st.columns([1, 1.2])
+                    if has(PL_):
+                        c1.markdown("**Live months since March 2025** (no weight was fitted on these)")
+                        c1.dataframe(PL_.set_index("portfolio")[[c for c in ("ann. return (%)", "ann. vol (%)", "Sharpe", "max DD (%)") if c in PL_]].round(2), **WIDE)
+                    if has(MW_):
+                        fw = MW_.groupby("family")[["weight now", "average weight, live"]].sum().reset_index().melt(id_vars="family", var_name="", value_name="weight")
+                        show(px.bar(fw, x="weight", y="family", color="", orientation="h", barmode="group", color_discrete_sequence=[NAVY, TEAL],
+                                    title="Return-maximizing portfolio: weight by family"), c2, height=360, yaxis_title="")
                 Rm = piv(T[(T.date >= t0) & (T.date <= t1)], "date", "strategy", "ret")
                 if Rm.shape[1] > 2 and len(Rm) > 8:
                     C = Rm.corr(min_periods=8); ids = {}
@@ -677,7 +778,7 @@ elif page.startswith("3"):
                         st.markdown(f"**{title}**"); st.dataframe(D[key].round(3), hide_index=True, **WIDE)
     st.divider()
     if has(D["fi_grid"]):
-        with st.expander("Fixed income prototype grid (notebook 4.L)"):
+        with st.expander("Fixed income prototype grid (notebook 5.L)"):
             fg = D["fi_grid"]; gp = fg.pivot_table(index="pair", columns="signal type", values="Sharpe", aggfunc="first")
             c1, c2 = st.columns([1, 1.2])
             show(px.imshow(gp, color_continuous_scale="RdBu_r", zmin=-2, zmax=2, aspect="auto", text_auto=".2f", labels={"x": "", "y": "", "color": "Sharpe"}), c1, height=160 + 24 * len(gp), title="Annualised Sharpe by pair and signal type (gross, design period)")
@@ -732,9 +833,20 @@ elif page.startswith("3"):
                         f"{fnum(rg['mean, calm (%)'], '{:+.2f}%')} in calm ones (p = {fnum(rg['p'], '{:.2f}')}); slope on SPY {fnum(rg['SPY beta, down windows'])} in falling markets vs {fnum(rg['SPY beta, up windows'])} in rising ones"
                         + (f"; a COVID-size equity fall implies {fnum(rg['implied loss in a COVID-size equity fall (%)'], '{:+.1f}%')}." if pd.notna(rg.get('implied loss in a COVID-size equity fall (%)')) else "."))
     selection(Family=fam, Strategy=strat.split(". ", 1)[0] if ". " in strat[:5] else strat[:30], Charts=f"{t0:%b %Y} to {t1:%b %Y}", Position=f"${POSITION:,.0f}")
-    tab_bt, tab_lab, tab_proj = st.tabs(["Backtest", "Signal thresholds", "Monte Carlo projection"])
-    lab = {"ret": None, "pos": None, "now_pos": None, "now_text": None, "bench": None, "pos_label": None}
+    tab_bt, tab_proj = st.tabs(["Backtest", "Range of outcomes"])
     base = TR[TR.strategy == strat].set_index("date").ret.sort_index() if has(TR) else pd.Series(dtype=float)
+    lab = {"ret": base if len(base) else r_all, "pos": None, "now_pos": None, "now_text": None, "pos_label": None}
+    if spec["type"] == "timing" and has(D["ssig"]):
+        s_all = D["ssig"][D["ssig"].strategy == strat].set_index("date").value.sort_index().dropna(); db = float(spec.get("deadband", 0.0))
+        if len(s_all):
+            lab["pos"] = np.sign(s_all).where(s_all.abs() > db, 0.0); lab["pos_label"] = {1.0: "hold the trade", 0.0: "flat", -1.0: "reversed"}
+            lab["now_pos"] = float(lab["pos"].iloc[-1]); lab["now_text"] = f"Latest signal ({s_all.index[-1]:%b %Y}): **{s_all.iloc[-1]:+.2f}**, so the notebook's rule is **{lab['pos_label'][lab['now_pos']]}**."
+    elif spec["type"] == "xs" and has(D["xs"]):
+        S_ = piv(D["xs"][D["xs"].signal == strat], "date", "asset", "value").dropna(how="all")
+        if len(S_) and S_.iloc[-1].notna().sum() >= spec.get("min_n", 4):
+            w = xs_weights(S_.iloc[-1].dropna(), spec.get("frac", 1 / 3), spec.get("min_n", 4))
+            lab["now_text"] = (f"Positions from the latest FSBI month ({S_.index[-1]:%b %Y}): long **{', '.join(asset_name(a) for a, x in w.items() if x > 0)}**; "
+                               f"short **{', '.join(asset_name(a) for a, x in w.items() if x < 0)}**")
     with tab_bt:
         compare = st.multiselect("Compare with other strategies", [s for s in T.strategy.unique() if s != strat], key=f"cmp_{k_}")
         cmp = T[T.strategy.isin([strat] + compare) & (T.date >= t0) & (T.date <= t1 + pd.offsets.MonthEnd(1))].sort_values("date")
@@ -756,90 +868,21 @@ elif page.startswith("3"):
             if len(dd_) > 3:
                 show(time_axes(px.line(dd_.assign(pnl=((1 + dd_.ret).cumprod() - 1) * POSITION), x="date", y="pnl", title=f"Day by day: cumulative P&L on ${POSITION:,.0f}",
                                        color_discrete_sequence=[ORANGE])).add_hline(y=0, line_color=GREY), height=300, yaxis_title="$")
-    with tab_lab:
-        if spec["type"] == "timing" and has(D["ssig"]) and has(WRET):
-            s_all = D["ssig"][D["ssig"].strategy == strat].set_index("date").value.sort_index(); legs = spec["legs"]; W = piv(WRET[WRET.window == spec["window"]], "date", "ticker", "ret")
-            if set(legs) <= set(W.columns) and len(s_all):
-                c1, c2, c3, c4 = st.columns(4)
-                hi = float(max(0.02, round(s_all.abs().quantile(0.9), 2)))
-                thr = c1.slider("Only trade when the signal is stronger than", 0.0, hi, float(min(hi, spec.get("deadband", 0.0))), 0.01, key=f"thr_{k_}")
-                sizing = c2.radio("Position size", ["Sign (+1 / -1)", "Proportional (capped at 2 sd)"], key=f"size_{k_}")
-                cost = c3.slider("Cost per side (bp)", 0.0, 20.0, float(1e4 * meta.get("cost_per_side", 0.0005)), 0.5, key=f"cost_{k_}") / 1e4
-                flip = c4.checkbox("Reverse the trade", value=False, key=f"flip_{k_}")
-                unit = (W[list(legs)] * pd.Series(legs)).sum(axis=1, min_count=len(legs)); gross = sum(abs(v) for v in legs.values())
-                d_ = pd.concat([s_all.rename("s"), unit.rename("u")], axis=1).dropna()
-                size = np.sign(d_.s) if sizing.startswith("Sign") else (d_.s / s_all.std()).clip(-2, 2) / 2
-                pos = size.where(d_.s.abs() > thr, 0.0) * (-1 if flip else 1)
-                lab.update(ret=pos * d_.u - 2 * cost * gross * pos.abs(), pos=np.sign(pos), bench=(d_.u - 2 * cost * gross).rename("always hold the trade"),
-                           pos_label={1.0: "hold the trade" if not flip else "reversed (signal positive)", 0.0: "flat", -1.0: "reversed" if not flip else "hold the trade (signal negative)"})
-                s_now = s_all.dropna()
-                if len(s_now):
-                    now = float(s_now.iloc[-1]); lab["now_pos"] = float(np.sign(now) * (abs(now) > thr) * (-1 if flip else 1))
-                    lab["now_text"] = f"Latest signal ({s_now.index[-1]:%b %Y}): **{now:+.2f}** (trades when its size exceeds {thr:.2f})"
-        elif spec["type"] == "xs" and has(D["xs"]) and has(WRET):
-            S = piv(D["xs"][D["xs"].signal == strat], "date", "asset", "value"); R = piv(WRET[WRET.window == spec["window"]], "date", "ticker", "ret"); S = S[[c for c in S if c in R]]
-            if S.shape[1] >= 4:
-                c1, c2, c3 = st.columns(3)
-                mode = c1.selectbox("Construction", ["long-short", "long-only vs equal-weight universe"], key=f"mode_{k_}")
-                frac = c2.slider("Share of assets in each leg", 0.1, 0.5, 1 / 3, 0.01, key=f"frac_{k_}")
-                cost = c3.slider("Cost per side (bp)", 0.0, 20.0, float(1e4 * meta.get("cost_per_side", 0.0005)), 0.5, key=f"cost_{k_}") / 1e4
-                out = {}
-                for t in S.index.intersection(R.index):
-                    row = S.loc[t][R.loc[t].reindex(S.columns).notna()]; w = xs_weights(row, frac, spec.get("min_n", 4), mode != "long-short")
-                    if w:
-                        out[t] = sum(R.at[t, a] * x for a, x in w.items()) - 2 * cost * (1 if mode == "long-short" else 2)
-                lab["ret"] = pd.Series(out, dtype=float)
-                last = S.dropna(how="all").iloc[-1].dropna()
-                if len(last) >= spec.get("min_n", 4):
-                    w = xs_weights(last, frac, spec.get("min_n", 4))
-                    lab["now_text"] = (f"Positions from the latest FSBI month ({S.dropna(how='all').index[-1]:%b %Y}): long **{', '.join(asset_name(a) for a, x in w.items() if x > 0)}**"
-                                       + ("" if mode != "long-short" else f"; short **{', '.join(asset_name(a) for a, x in w.items() if x < 0)}**"))
-        if lab["ret"] is None:
-            st.caption("This strategy is priced inside the notebook (Kalshi contracts, modelled options, multi-leg books), so these controls adjust its results directly.")
-            c1, c2, c3, c4, c5 = st.columns(5)
-            flip = c1.checkbox("Reverse the trade", value=False, key=f"gflip_{k_}"); scale = c2.slider("Position size (x)", 0.25, 3.0, 1.0, 0.25, key=f"gscale_{k_}")
-            extra = c3.slider("Extra cost per trade (bp)", 0.0, 50.0, 0.0, 1.0, key=f"gcost_{k_}"); vt = c4.slider("Volatility target (% / yr, 0 = off)", 0, 30, 0, 1, key=f"gvt_{k_}")
-            cap = c5.slider("Loss cap per trade (%, 0 = off)", 0, 20, 0, 1, key=f"gcap_{k_}")
-            src = base if len(base) else r_all
-            r = src * (-1 if flip else 1) * scale - (extra / 1e4) * (src != 0)
-            if vt:
-                trail = src.rolling(12, min_periods=6).std().shift(1) * np.sqrt(12); r = r * (vt / 100 / trail).clip(upper=3).fillna(1.0)
-            if cap:
-                r = r.clip(lower=-cap / 100); st.caption("The loss cap assumes a stop could have been filled at that level (an approximation).")
-            lab["ret"] = r
-        ret = lab["ret"].dropna(); ret = ret[(ret.index >= t0) & (ret.index <= t1)]
-        if len(ret) < 3:
-            st.warning("Too few months in the timeline for this setting.")
-        else:
-            curve = pd.DataFrame({"your version": (1 + ret).cumprod()})
-            if len(base):
-                curve["as backtested"] = (1 + base.reindex(ret.index).fillna(0)).cumprod()
-            if lab["bench"] is not None:
-                curve[lab["bench"].name] = (1 + lab["bench"].reindex(ret.index).fillna(0)).cumprod()
-            c1, c2 = st.columns([1.6, 1])
-            show(time_axes(px.line(curve, title="Your version vs the original", labels={"value": "growth of $1", "variable": ""},
-                                   color_discrete_sequence=[ORANGE, INK, GREY])).add_hline(y=1, line_color=GREY), c1, height=380)
-            mt = pd.DataFrame({"your version": metrics(ret), **({"as backtested": metrics(base.reindex(ret.index).fillna(0))} if len(base) else {}),
-                               **({lab["bench"].name: metrics(lab["bench"].reindex(ret.index))} if lab["bench"] is not None else {})}).T
-            c2.dataframe(mt.round(2), **WIDE)
-            c2.metric(f"Your version on ${POSITION:,.0f} per trade", f"${POSITION * ((1 + ret).prod() - 1):+,.0f}", f"{int((ret != 0).sum())} trades", delta_color="off")
-            if lab["pos"] is not None and lab["pos_label"]:
-                pdf = pd.DataFrame({"date": lab["pos"].index, "position": lab["pos"].map(lab["pos_label"])}).dropna(); pdf = pdf[(pdf.date >= t0) & (pdf.date <= t1)]
-                if len(pdf):
-                    show(px.scatter(pdf, x="date", y="position", color="position", title="Position each month", color_discrete_sequence=[ORANGE, GREY, NAVY]), height=240, showlegend=False, xaxis_title="", yaxis_title="")
+        EG_ = D.get("e7_grid", pd.DataFrame())
+        if strat.startswith("E7") and has(EG_):
+            st.markdown("**Sensitivity of E7 to its definition**: the specified rule is 3-month smoothing in high-inflation months. Read the whole grid, not the best cell.")
+            st.dataframe(EG_.round(2), hide_index=True, **WIDE)
     with tab_proj:
         if lab["now_text"]:
             st.markdown(lab["now_text"])
-        if lab["now_pos"] is not None and lab["pos_label"]:
-            st.markdown(f"Position implied **now** with your settings: **{lab['pos_label'].get(lab['now_pos'], lab['now_pos'])}**")
         ret = lab["ret"].dropna(); ret = ret[(ret.index >= t0) & (ret.index <= t1)]
         if len(ret) < 6:
-            st.info("The projection needs at least 6 months of results in the timeline.")
+            st.info("The range of outcomes needs at least 6 months of results in the timeline.")
         else:
-            c1, c2, c3, c4 = st.columns([1, 1, 1, 1.3]); horizon = c1.slider("Months ahead", 3, 24, 12, key="mc_h"); sims = c2.slider("Simulations", 500, 5000, 2000, 500, key="mc_n")
+            c3, c4 = st.columns([1, 1.3]); horizon, sims = 12, 2000
             RF = D["risk_flag"].set_index("date").flag if has(D["risk_flag"]) else pd.Series(dtype=float)
             scen = c4.radio("Scenario", ["All months", "FSBI stress months only", "Calm months only"], key=f"mc_scen_{k_}", disabled=RF.empty,
-                            help="FSBI stress: the month's FSBI demand surprise was below zero and the share of states with growing sales fell over three months (notebook 2.5 and 4.4).")
+                            help="FSBI stress: the month's FSBI demand surprise was below zero and the share of states with growing sales fell over three months (notebook 2.5 and 5.6).")
             can_cond = lab["pos"] is not None and lab["now_pos"] is not None
             cond = c3.checkbox("Use only months with today's position", value=can_cond, disabled=not can_cond, key=f"mc_cond_{k_}")
             sample = ret
@@ -874,6 +917,7 @@ elif page.startswith("3"):
 # ================================================================== 4. economic signals
 elif page.startswith("4"):
     header("FSBI correlations", "FSBI against macro series, official sector and state data, CPI components and market assets, at leads and lags.")
+    key_results(("4.", "2.5"), "FSBI correlations", n=7, title="What the alternative-data and risk tests show (notebook sections 2.5 and 4)")
     SIG, WRET = D["sig"], D["wret"]; COST = float(meta.get("cost_per_side", 0.0005))
     def ratio_chart(tab, title, where=st):
         t_ = tab.dropna(subset=["ratio"]).sort_values("ratio", ascending=False)
@@ -883,8 +927,9 @@ elif page.startswith("4"):
                         title=title, labels={"ratio": "error with FSBI ÷ error without", "target": ""}).add_vline(x=1, line_dash="dash", line_color=INK), where, height=140 + 30 * len(t_))
     N, S, P, MP, LD, LP, IC, MR, EVT, MI = D["econ_nat"], D["econ_sec"], D["econ_state"], D["econ_map"], D["leads"], D["lead_prof"], D["sc_ic"], D["macro_reads"], D["event"], D["macro_ind"]
     selection(Period=f"{t0:%b %Y} to {t1:%b %Y}", Latest_FSBI_month=f"{LIVE_M:%b %Y}", Tests=f"design period, before {DESIGN_END:%b %Y}")
-    tabs = st.tabs(["Macro series: leads and lags", "Market assets", "Retail sales by store type", "States", "Small-cap sectors", "CPI components and regions", "Composite indicators", "Nowcast gains", "Release-day reaction", "Risk management"])
-    with tabs[0]:
+    _tab_names = ['Risk management', 'Nowcast gains', 'Macro series: leads and lags', 'Retail sales by store type', 'States', 'CPI components and regions', 'Small-cap sectors', 'Market assets', 'Composite indicators', 'Release-day reaction']
+    TB = dict(zip(_tab_names, st.tabs(_tab_names)))
+    with TB["Macro series: leads and lags"]:
         if has(LD):
             measures = list(dict.fromkeys(LD["FSBI measure"]))
             c1, c2 = st.columns([1, 2])
@@ -902,13 +947,19 @@ elif page.startswith("4"):
                 "peak lead (months)": st.column_config.NumberColumn("Strongest at lead (months)", format="%d"), "corr at peak": st.column_config.NumberColumn("Correlation there", format="%.2f"),
                 "corr, FSBI 1 month ahead": st.column_config.NumberColumn("Correlation, 1 month ahead", format="%.2f"),
                 "Granger Holm p: FSBI -> series": st.column_config.NumberColumn("p: FSBI → series", format="%.3f"), "Granger Holm p: series -> FSBI": st.column_config.NumberColumn("p: series → FSBI", format="%.3f")})
+            LB_ = D.get("leads_best", pd.DataFrame())
+            if has(LB_) and "OOS RMSE vs 12m mean" in LB_:
+                lb = LB_[["series", "FSBI measure", "verdict", "OOS RMSE vs AR(3)", "OOS RMSE vs 12m mean", "holds out of sample"]]
+                st.markdown(f"**Out of sample** (best FSBI measure per series): **{int(lb['holds out of sample'].astype(str).eq('True').sum())}** of {len(lb)} series are forecast better than both their own AR(3) and their trailing 12-month mean.")
+                st.dataframe(lb.round(3), hide_index=True, **WIDE, column_config={"OOS RMSE vs AR(3)": st.column_config.NumberColumn("RMSE vs AR(3)", format="%.3f"),
+                    "OOS RMSE vs 12m mean": st.column_config.NumberColumn("RMSE vs 12m mean", format="%.3f"), "holds out of sample": st.column_config.CheckboxColumn("Holds out of sample")})
             how_to_read("Each row asks whether this FSBI measure moves **before** an official series. The heat map shows the correlation of FSBI in month *t* with the series in month *t + k*: colour to the right of 0 means FSBI moves first. "
                         "The **Granger test** asks whether past FSBI helps predict the series beyond the series' own past; *FSBI leads* means that test passes (after the Holm correction) and the reverse does not. "
-                        "FSBI for a month is published around the 6th of the next month, before most of these series, so even a same-month link is a timing advantage. These are in-sample associations; the "
-                        "out-of-sample tests are on the *Nowcasting* tabs.")
+                        "FSBI for a month is published around the 6th of the next month, before most of these series, so even a same-month link is a timing advantage. The Granger tests are in sample; the "
+                        "out-of-sample table checks the best measure for each series against a walk-forward AR(3) and the trailing 12-month mean (ratio below 1 = FSBI helps).")
         else:
-            empty_note("No leading-indicator scan in this export (notebook section 3.9).")
-    with tabs[7]:
+            empty_note("No leading-indicator scan in this export (notebook section 4.2).")
+    with TB["Nowcast gains"]:
         if has(N):
             c1, c2 = st.columns([1.2, 1]); ratio_chart(N, "Does adding FSBI make the forecast more accurate?", c1)
             c2.dataframe(N.round(3), hide_index=True, **WIDE)
@@ -916,13 +967,13 @@ elif page.startswith("4"):
                         "dark green means the gain passes the Clark-West test. *Nowcast* rows forecast a month whose official number comes out after FSBI; *lead* rows forecast the following month.")
         else:
             empty_note("No national activity tests in this export.")
-    with tabs[2]:
+    with TB["Retail sales by store type"]:
         if has(S):
             c1, c2 = st.columns([1.2, 1]); ratio_chart(S, "FSBI sub-sector sales as a nowcast of the Census series for the same store type", c1)
             c2.dataframe(S.round(3), hide_index=True, **WIDE)
         else:
             empty_note("No store-type tests in this export.")
-    with tabs[3]:
+    with TB["States"]:
         if has(P):
             c1, c2 = st.columns([1, 1.2])
             c1.dataframe(P.round(3), hide_index=True, **WIDE)
@@ -932,7 +983,7 @@ elif page.startswith("4"):
                                    title="How closely each state's FSBI tracks its economy (correlation)"), c2, height=400)
         else:
             empty_note("No state tests in this export.")
-    with tabs[4]:
+    with TB["Small-cap sectors"]:
         if has(IC):
             ic = IC.copy(); ic["label"] = ic["returns"].str.replace(" sector funds", "").str.replace("small-minus-large spreads", "small minus large")
             fig = px.bar(ic, x="horizon", y="mean IC", color="label", barmode="group", text=ic["t-stat (Newey-West)"].map(lambda v: f"t={v:.1f}"),
@@ -946,13 +997,13 @@ elif page.startswith("4"):
                         "If FSBI's information reaches small firms' prices later, the small-cap and spread bars should be higher than the large-cap ones. |t| above 2 is the usual bar for a reliable effect. "
                         "The strategies built on this are family K on the Trading strategies page.")
         else:
-            empty_note("No small-cap tests in this export (notebook section 4.K).")
-    with tabs[5]:
+            empty_note("No small-cap tests in this export (notebook section 5.K).")
+    with TB["CPI components and regions"]:
         for title, key in (("CPI components from matched FSBI sub-sector tickets", "comp"), ("Regional CPI from regional FSBI", "regtest")):
             if has(D[key]):
                 st.markdown(f"**{title}**"); t_ = D[key].rename(columns={D[key].columns[0]: "target"})
                 c1, c2 = st.columns([1.2, 1]); ratio_chart(t_, "Error with FSBI ÷ error without", c1); c2.dataframe(t_.round(3), hide_index=True, **WIDE)
-    with tabs[6]:
+    with TB["Composite indicators"]:
         if has(MR):
             if has(MI):
                 mi = MI.copy(); mi["date"] = pd.to_datetime(mi["date"]); mi = mi[(mi.date >= t0) & (mi.date <= t1)]
@@ -966,8 +1017,8 @@ elif page.startswith("4"):
             how_to_read("Four indicators built from the sector-by-state panel (spending mix, cross-state dispersion, ticket minus transaction growth, sales acceleration), each measured against its own previous six months and tested as a predictor of the next one and three months of "
                         "six macro series (controlling for the target's current value) and of three market spreads over the following FSBI-to-FSBI window. Holm p adjusts for every test in the table; shift p is the share of circular shifts of the indicator that do as well, a check that does not rely on the standard errors. Design period only.")
         else:
-            empty_note("No composite-indicator tests in this export (notebook section 3.10).")
-    with tabs[8]:
+            empty_note("No composite-indicator tests in this export (notebook section 4.3).")
+    with TB["Release-day reaction"]:
         if has(EVT):
             c1, c2 = st.columns([1, 1.3])
             ev_ = EVT.sort_values("ratio")
@@ -975,8 +1026,8 @@ elif page.startswith("4"):
             c2.dataframe(EVT.round(2), hide_index=True, **WIDE)
             st.caption("Same-day price move regressed on the FSBI transaction-growth surprise. No reaction and a ratio near 1 indicate the release is not yet treated as market news.")
         else:
-            empty_note("No release-day study in this export (notebook section 3.10).")
-    with tabs[9]:
+            empty_note("No release-day study in this export (notebook section 4.3).")
+    with TB["Risk management"]:
         RS_, RB_, RD_, RM_, RC_, RO_ = D["r_stress"], D["r_betas"], D["r_div"], D["r_market"], D["r_credit"], D["r_overlay"]
         if not has(RS_):
             empty_note("No risk-management results in this export (notebook section 2.5).")
@@ -1007,6 +1058,26 @@ elif page.startswith("4"):
             if has(RO_):
                 st.markdown("**Risk overlay: half exposure when FSBI flags elevated risk**")
                 st.dataframe(RO_.round(3), hide_index=True, **WIDE)
+            EV_ = D.get("r_evt", pd.DataFrame())
+            if has(EV_) and "EVT 1-in-200-month fall (%)" in EV_:
+                st.markdown("**How large a rare month can be: extreme-value estimates vs the normal curve** (notebook 2.5.1)")
+                lv = st.radio("Level", sorted(EV_.level.unique()), horizontal=True, key="evt_level")
+                ev = EV_[EV_.level == lv].sort_values("EVT 1-in-200-month fall (%)", ascending=False).head(15)
+                long_ = ev.melt(id_vars="series", value_vars=["normal 1-in-200-month fall (%)", "EVT 1-in-200-month fall (%)", "worst month observed (%)"], var_name="estimate", value_name="fall (%)")
+                long_["estimate"] = long_.estimate.str.replace(" (%)", "", regex=False)
+                show(px.bar(long_, x="fall (%)", y="series", color="estimate", orientation="h", barmode="group", color_discrete_sequence=[GREY, NAVY, ORANGE] if "ORANGE" in globals() else None,
+                            title="One-month fall in sales expected once in 200 months"), height=140 + 34 * len(ev), yaxis_title="")
+                st.caption("A normal curve fitted to ordinary months understates rare months: one shared shock hits every merchant at once. The extreme-value estimate fits the tail itself, pooled across series, with COVID included.")
+            RR_, RX_ = D.get("r_regional", pd.DataFrame()), D.get("r_mix", pd.DataFrame())
+            if has(RR_) or has(RX_):
+                st.markdown("**Regional exposure: industry mix, oil and tech wealth** (notebook 2.5.5)")
+                c1, c2 = st.columns([1, 1.2])
+                if has(RR_):
+                    c1.dataframe(RR_.round(3), hide_index=True, **WIDE)
+                    c1.caption("Each state's 3-month sales growth relative to the national average, against crude oil or tech stocks' excess return over the S&P 500, k months earlier. HAC t-statistics; exploratory.")
+                if has(RX_) and len(RX_.columns) >= 3:
+                    xc, yc = RX_.columns[1], RX_.columns[2]
+                    show(px.scatter(RX_, x=xc, y=yc, text="state", trendline=None, color_discrete_sequence=[NAVY], title="States with more hotels, restaurants and recreation fell further in 2020").update_traces(textposition="top center"), c2, height=380)
             RG_, SD_ = D["regime_s"], D["strat_div"]
             if has(RG_):
                 st.markdown("**The trading strategies under FSBI stress** (the SPY overlay's flag applied to every strategy)")
@@ -1022,39 +1093,23 @@ elif page.startswith("4"):
                     st.dataframe(worst.round(2), hide_index=True, **WIDE); st.caption("Largest losses implied by each strategy's down-market slope in an equity fall the size of February to March 2020.")
             how_to_read("Stress library: the COVID shock is the only severe, fully observed stress in FSBI; its fall and recovery by segment are ready-made severity and recovery assumptions for a portfolio with that mix. "
                         "Market-risk tests use Newey-West errors, a circular-shift check and a Holm adjustment across all tests. Overlay rules were fixed before testing; the placebo compares them with random flags of the same frequency.")
-    with tabs[1]:
+    with TB["Market assets"]:
         if SIG.empty or WRET.empty:
             empty_note("No signals or returns in this export.")
         else:
-            sig_names = [c for c in SIG.columns if c != "date"]; tickers = sorted(WRET.ticker.unique())
-            c1, c2, c3, c4 = st.columns([2.2, 1.6, 1, 1])
-            s_name = c1.selectbox("Signal", sig_names, key="lab_signal"); window = c2.selectbox("Holding period", list(WRET.window.unique()), key="lab_window")
-            long = c3.selectbox("Buy", tickers, index=tickers.index("XLY") if "XLY" in tickers else 0, key="lab_long", format_func=asset_name)
-            short = c4.selectbox("Against (sell)", ["(none)"] + tickers, index=(tickers.index("XLP") + 1) if "XLP" in tickers else 0, key="lab_short", format_func=lambda a: a if a == "(none)" else asset_name(a))
-            lag_m = st.slider("Lag: months between the FSBI signal and the trade", 0, 6, 0, key="lab_lag", help="0 = trade the window that opens when the signal is published; k = wait k further months.")
-            s_all = SIG.set_index("date")[s_name].dropna().shift(lag_m).dropna(); W = piv(WRET[WRET.window == window], "date", "ticker", "ret")
-            c1, c2, c3 = st.columns(3)
-            thr = c1.slider("Only trade when the signal is stronger than", 0.0, float(max(0.02, round(s_all.abs().quantile(0.9), 2))), 0.0, 0.01, key="lab_thr")
-            direction = c2.radio("Direction", ["Follow the signal", "Fade the signal"], horizontal=True, key="lab_dir"); sizing = c3.radio("Position size", ["Sign (+1 / -1)", "Proportional (capped at 2 sd)"], horizontal=True, key="lab_size")
-            u = ((W[long] - W[short]) / 2 if short != "(none)" and short in W else W[long]) if long in W else pd.Series(dtype=float)
-            d = pd.concat([s_all.rename("signal"), u.rename("unit")], axis=1).dropna(); d = d[(d.index >= t0) & (d.index <= t1)]
-            selection(Signal=s_name, Asset=asset_name(long) + (f" vs {asset_name(short)}" if short != "(none)" else ""), Holding=window, Lag=f"{lag_m} month{'s' if lag_m != 1 else ''}", Months=len(d))
-            lc = pd.Series({k: SIG.set_index("date")[s_name].shift(k).corr(u) for k in range(0, 7)}).dropna()
-            if len(lc):
-                show(px.bar(x=lc.index, y=lc.values, color_discrete_sequence=[NAVY], title="Correlation of the signal with the return, by lag"), height=240, xaxis_title="lag (months)", yaxis_title="correlation", xaxis_dtick=1)
-            if len(d) < 6:
-                empty_note("Fewer than six months with both the signal and the return.")
+            st.markdown("**How each FSBI signal lined up with the next window's asset returns.** The notebook tested these as trades in section 5 and found the market links weak once costs, timing and multiple testing are counted. The robust market link is the risk one: strong demand comes before Treasury losses (Risk management tab).")
+            c1, c2 = st.columns([1, 2])
+            window = c1.selectbox("Holding period", list(WRET.window.unique()), key="ma_window")
+            tick_all = sorted(WRET.ticker.unique())
+            tk = c2.multiselect("Assets", tick_all, default=[t for t in ["SPY", "IWM", "XLY", "XLP", "IEF", "TLT", "TIP", "HYG", "DBC", "GLD"] if t in tick_all] or tick_all[:10], key="ma_assets", format_func=asset_name)
+            W = piv(WRET[WRET.window == window], "date", "ticker", "ret"); Sg = SIG.set_index("date"); Sg = Sg[(Sg.index >= t0) & (Sg.index <= t1)]
+            C = pd.DataFrame({t: Sg.corrwith(W[t].reindex(Sg.index)) for t in tk if t in W}).dropna(how="all")
+            selection(Holding=window, Assets=short_list([asset_name(t) for t in tk], 6), Period=f"{t0:%b %Y} to {t1:%b %Y}", Signals=len(C))
+            if len(C):
+                n_ = Sg.notna().sum().reindex(C.index).min(); crit = 2 / np.sqrt(max(n_, 4))
+                show(px.imshow(C, color_continuous_scale="RdBu", zmin=-0.5, zmax=0.5, aspect="auto", text_auto=".2f", labels={"x": "", "y": "", "color": "correlation"}),
+                     height=140 + 26 * len(C), title=f"Correlation of each FSBI signal with the return over the following window ({window})")
+                st.caption(f"With about {int(n_)} windows, a correlation needs to be larger than about ±{crit:.2f} to stand out from noise before any adjustment for the number of cells shown. "
+                           "Most cells are inside that band, which is pattern 1 (same-month timing, not foresight) and pattern 3 (the benchmark decides the verdict).")
             else:
-                pos = (np.sign(d.signal) if sizing.startswith("Sign") else (d.signal / d.signal.std()).clip(-2, 2) / 2).where(d.signal.abs() > thr, 0.0) * (1 if direction.startswith("Follow") else -1)
-                r = pos * d.unit - 2 * COST * pos.abs(); tr = r[pos != 0]; mm = metrics(r)
-                cs = st.columns(6)
-                for c, (k, v) in zip(cs, [("Trades", f"{int((pos != 0).sum())}"), ("Average per trade", f"{1e4 * tr.mean():+.1f} bp" if len(tr) else "–"), ("Win rate", f"{(tr > 0).mean():.0%}" if len(tr) else "–"),
-                                          ("t-statistic", f"{tr.mean() / tr.std() * np.sqrt(len(tr)):.2f}" if len(tr) > 2 and tr.std() > 0 else "–"), ("Sharpe", fnum(mm.get("Sharpe"))), ("Signal-return correlation", f"{d.signal.corr(d.unit):+.2f}")]):
-                    c.metric(k, v)
-                c1, c2 = st.columns(2)
-                show(time_axes(px.line(((1 + r).cumprod() - 1) * POSITION, labels={"value": "$"}, title=f"Cumulative P&L on ${POSITION:,.0f}", color_discrete_sequence=[ORANGE])).update_traces(showlegend=False), c1, height=360)
-                fig = px.scatter(d.assign(ret=100 * d.unit), x="signal", y="ret", color_discrete_sequence=[NAVY]); b = np.polyfit(d.signal, 100 * d.unit, 1); xs_ = np.linspace(d.signal.min(), d.signal.max(), 20)
-                fig.add_scatter(x=xs_, y=b[0] * xs_ + b[1], mode="lines", line=dict(color=ORANGE, dash="dash"))
-                show(fig, c2, height=360, title="Signal vs the return that followed", xaxis_title=s_name, yaxis_title="return over the holding period (%)", showlegend=False)
-                q = pd.qcut(d.signal, 3, labels=["weak signal", "middle", "strong signal"], duplicates="drop")
-                st.dataframe((100 * d.unit).groupby(q, observed=True).agg(["count", "mean", "median", "std"]).round(2).rename(columns={"count": "months", "mean": "average return (%)", "median": "median (%)", "std": "spread (sd, %)"}), **WIDE)
+                empty_note()
