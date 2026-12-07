@@ -20,7 +20,12 @@ def check(at, label, min_charts=1):
     charts = at.get("plotly_chart"); empty = [json.loads(c.proto.spec).get("layout", {}).get("title", {}).get("text", "?") for c in charts if not chart_has_data(c)]
     status = "OK" if not errs and not empty and len(charts) >= min_charts else f"PROBLEM errors={str(errs)[:300]} empty_charts={empty} n_charts={len(charts)}"
     print(f"{label}: {status} | charts {len(charts)}, tables {len(at.dataframe)}, metrics {len(at.metric)}"); assert status == "OK", label
-at = AppTest.from_file("app.py", default_timeout=180).run(); check(at, "p1 default page", 1)
+at = AppTest.from_file("app.py", default_timeout=180).run(); check(at, "p0 summary (default page)", 1)
+md = " ".join(m.value for m in at.markdown)
+assert "Seven patterns" in " ".join(h.value for h in at.subheader) and "Why." in md, "pattern cards missing from the summary page"
+for area in list(at.selectbox(key="sum_area").options):
+    at.selectbox(key="sum_area").set_value(area).run(); check(at, f"p0 results area {area}", 1)
+at.multiselect(key="sum_ev").set_value(["Not significant"]).run(); check(at, "p0 evidence filter", 1)
 at.radio(key="page").set_value("2. Inflation forecasts").run()
 rel = [d.value for d in at.dataframe if "When" in d.value.columns]
 assert rel and len(rel[0]) >= 4, "release calendar missing from the inflation page"
@@ -53,32 +58,20 @@ for fam in fams:
 
 # ---- pages and components added in the merged dashboard
 at = AppTest.from_file("app.py", default_timeout=180).run()
-assert len(at.radio(key="page").options) == 4, "dashboard should have four pages"
+assert len(at.radio(key="page").options) == 5, "dashboard should have a summary page plus the four result pages"
 at.radio(key="page").set_value("4. Economic applications").run(); check(at, "p4 default", 3)
 for lv in list(at.radio(key="risk_level").options):
     at.radio(key="risk_level").set_value(lv).run(); check(at, f"p4 risk stress {lv}", 3)
-for sig in list(at.selectbox(key="lab_signal").options)[:12]:
-    at.selectbox(key="lab_signal").set_value(sig).run(); check(at, f"lab signal {sig[:50]}", 2)
-for w in at.selectbox(key="lab_window").options:
-    at.selectbox(key="lab_window").set_value(w).run(); check(at, f"lab window {w}", 2)
-for lg in (1, 3):
-    at.slider(key="lab_lag").set_value(lg).run(); check(at, f"lab lag {lg}", 2)
+for w in at.selectbox(key="ma_window").options:
+    at.selectbox(key="ma_window").set_value(w).run(); check(at, f"p4 market assets, window {w}", 3)
+md = " ".join(m.value for m in at.markdown)
+assert "Key results" in md or "What the alternative-data" in md, "key-results panel missing on page 4"
 at.radio(key="page").set_value("2. Inflation forecasts").run()
 for v in list(at.selectbox(key="imp_view").options):
     at.selectbox(key="imp_view").set_value(v).run(); check(at, f"importance {v}", 4)
 at.radio(key="page").set_value("3. Trading strategies").run()
-for fam in list(at.selectbox(key="p3_family").options):
-    at.selectbox(key="p3_family").set_value(fam).run()
-    strat = at.selectbox(key="p3_strategy").options[0].split("   (Sharpe")[0]; k = __import__("re").sub(r"\W+", "_", strat)[:48]
-    keys = {w.key for w in at.slider} | {w.key for w in at.radio} | {w.key for w in at.selectbox} | {w.key for w in at.checkbox}
-    kind = "timing" if f"thr_{k}" in keys else "xs" if f"frac_{k}" in keys else "fixed" if f"gflip_{k}" in keys else "?"
-    if kind == "timing":
-        at.slider(key=f"thr_{k}").set_value(at.slider(key=f"thr_{k}").max / 2); at.radio(key=f"size_{k}").set_value("Proportional (capped at 2 sd)"); at.checkbox(key=f"flip_{k}").check().run()
-    elif kind == "xs":
-        at.selectbox(key=f"mode_{k}").set_value("long-only vs equal-weight universe"); at.slider(key=f"frac_{k}").set_value(0.25).run()
-    elif kind == "fixed":
-        at.checkbox(key=f"gflip_{k}").check(); at.slider(key=f"gvt_{k}").set_value(10); at.slider(key=f"gcap_{k}").set_value(5).run()
-    check(at, f"lab [{fam}] {strat[:45]} ({kind})", 3)
+labs = [w.key for w in list(at.slider) + list(at.checkbox) if str(w.key).startswith(("thr_", "frac_", "gflip_", "lab_"))]
+assert not labs, f"parameter labs should be gone: {labs[:5]}"
 
 # ---- design/live score periods, economic signals (leading indicators, small caps)
 at = AppTest.from_file("app.py", default_timeout=180).run()
