@@ -55,6 +55,7 @@ st.markdown("""<style>
   .signal-row {padding: 6px 0; border-bottom: 1px solid #eef0f3;}
   .tag {display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; margin-right: 4px;}
   .tag-sig {background: #e6f4ea; color: #2f855a;} .tag-desc {background: #eef2f7; color: #1f4e79;} .tag-none {background: #f3f4f6; color: #6b7280;}
+  .notes-rule {border-top: 1px solid #e5e7eb; margin: 1.6rem 0 0.3rem 0; padding-top: 0.3rem; color: #6b7280; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.04em;}
 </style>""", unsafe_allow_html=True)
 
 GLOSSARY = {
@@ -75,8 +76,8 @@ GLOSSARY = {
     "VaR / CVaR": "Value at risk: the loss exceeded in the worst 5% of simulated months. Expected shortfall (CVaR): the average loss within that worst 5%.",
     "IC": "Information coefficient: the rank correlation between a signal and the next period's returns across assets.",
 }
-PAGE_LABEL = {"0. Overview": "Overview", "1. FSBI explorer": "FSBI explorer", "2. Inflation forecasts": "Inflation forecasts", "3. Trading strategies": "Trading strategies",
-              "4. Economic applications": "Economic signals", "5. Signal lab": "Signal lab", "6. Findings": "Findings"}
+PAGE_LABEL = {"0. Overview": "Overview", "1. Economic Signals": "Economic Signals", "2. Inflation Forecasts": "Inflation Forecasts",
+              "3. Trading Strategies": "Trading Strategies", "4. Signal Lab": "Signal Lab"}
 HIST, NOWCAST, KALSHI, SELECTED = "First print (history)", "Cleveland nowcast", "Kalshi median", "Online-selected (with FSBI)"
 TARGETS = ["CPI", "core CPI", "PCE", "core PCE"]; KEY_OF = {"CPI": "cpi", "core CPI": "core_cpi", "PCE": "pce", "core PCE": "core_pce"}
 
@@ -162,9 +163,28 @@ def header(title, subtitle):
     st.title(title); st.markdown(f"<div class='subtitle'>{subtitle}</div>", unsafe_allow_html=True)
 
 
-def how_to_read(text, label="Method"):
-    with st.expander(label):
-        st.markdown(text)
+class Notes:
+    """Numbered footnotes. `mark` puts a superscript in a chart title or table label and queues the text; `render` prints the queue at the foot of the section."""
+    def __init__(self):
+        self.n, self.pending = 0, []
+
+    def mark(self, text):
+        self.n += 1; self.pending.append((self.n, text))
+        return f"<sup>{self.n}</sup>"
+
+    def label(self, text, note=None, where=st, mark=None):
+        """A bold table label carrying a footnote marker (a new note, or an existing marker)."""
+        where.markdown(f"**{text}**" + (mark or (self.mark(note) if note else "")), unsafe_allow_html=True)
+
+    def render(self, where=st):
+        if self.pending:
+            where.markdown("<div class='notes-rule'>NOTES</div>", unsafe_allow_html=True)
+            for n, t in self.pending:
+                where.caption(f"<sup>{n}</sup> {t}", unsafe_allow_html=True)
+            self.pending = []
+
+
+NOTES = Notes()
 
 
 _N = [0]
@@ -207,10 +227,10 @@ st.sidebar.markdown("## FSBI Insights")
 st.sidebar.caption("Fiserv small-business data → inflation, the economy and markets")
 page = st.sidebar.radio("Go to", list(PAGE_LABEL), format_func=PAGE_LABEL.get, key="page", label_visibility="collapsed")
 st.sidebar.divider()
-with st.sidebar.expander("Data folder"):
+with st.sidebar.expander("Data Folder"):
     folder = st.text_input("Folder written by the notebook", str(DEFAULT), key="folder")
 if not (Path(folder) / "fsbi.csv").exists() or not (Path(folder) / "meta.json").exists():
-    st.error(f"No dashboard data found in `{folder}`. Run the notebook through its last cell (section 7), or set the folder under **Advanced** in the sidebar.")
+    st.error(f"No dashboard data found in `{folder}`. Run the notebook through its export cell (section 7), or set the folder under **Data folder** in the sidebar.")
     st.stop()
 D = load(folder, (Path(folder) / "meta.json").stat().st_mtime); meta = D["meta"]
 TODAY = pd.Timestamp.now().normalize()
@@ -218,14 +238,23 @@ LIVE_M = pd.Timestamp(meta.get("live_month", meta["fsbi_last_month"])); DESIGN_E
 SCHED = meta.get("schedule", {}); PREV = pd.DataFrame(meta.get("previous", [])); CUR = pd.DataFrame(meta.get("current", [])); SPECS = meta.get("strategy_specs", {})
 
 
+SANE_DAYS = 120                                  # no monthly release is scheduled further ahead than this; a larger gap is an estimation error in the export
+
+
+WAITING = "waiting for release schedule"
+
+
 def days_to(date_str):
-    return (pd.Timestamp(date_str) - TODAY).days if date_str else None
+    if not date_str:
+        return None
+    n = (pd.Timestamp(date_str) - TODAY).days
+    return None if n > SANE_DAYS else n
 
 
 def countdown(date_str, fsbi=False):
     n = days_to(date_str)
     if n is None:
-        return ""
+        return WAITING if date_str else ""
     if n < 0:
         return f"{-n} day{'s' if n != -1 else ''} ago · " + ("add the new CSVs and rerun" if fsbi else "rerun to add the print")
     return "today" if n == 0 else f"in {n} day{'s' if n != 1 else ''}"
@@ -241,16 +270,16 @@ def release_rows():
     order = ["fsbi", "cpi", "core_cpi", "pce", "core_pce", "retail_sales"]; out = []
     for key in [k for k in order if k in SCHED] + [k for k in SCHED if k not in order]:
         s_ = SCHED[key]
-        n_ = days_to(s_["release date"])
-        out.append({"Release": s_["series"], "For": pd.Timestamp(s_["next month"]).strftime("%b %Y"), "Date": pd.Timestamp(s_["release date"]).strftime("%a %d %b %Y"),
-                    "Days left": n_, "When": countdown(s_['release date'], fsbi=key == 'fsbi'), "Source": s_.get("source", "")})
+        n_ = None if WAITING in str(s_.get("source", "")) else days_to(s_["release date"])     # agency has not posted the date yet: the notebook keeps an estimate for internal use only
+        out.append({"Release": s_["series"], "For": pd.Timestamp(s_["next month"]).strftime("%b %Y"), "Date": pd.Timestamp(s_["release date"]).strftime("%a %d %b %Y") if n_ is not None else WAITING,
+                    "Days left": n_, "When": countdown(s_['release date'], fsbi=key == 'fsbi') if n_ is not None else WAITING, "Source": s_.get("source", "")})
     return pd.DataFrame(out)
 
 
 months = sorted(D["fsbi"].date.dt.strftime("%Y-%m").unique())
 st.sidebar.markdown(f"**Latest FSBI month:** {LIVE_M:%B %Y}")
 if SCHED:
-    upcoming = sorted(((days_to(v["release date"]), v["series"], v["release date"]) for k, v in SCHED.items() if k not in ("core_cpi", "core_pce") and days_to(v["release date"]) is not None), key=lambda x: (x[0] < 0, abs(x[0])))
+    upcoming = sorted(((days_to(v["release date"]), v["series"], v["release date"]) for k, v in SCHED.items() if k not in ("core_cpi", "core_pce") and WAITING not in str(v.get("source", "")) and days_to(v["release date"]) is not None), key=lambda x: (x[0] < 0, abs(x[0])))
     if upcoming:
         n_, s_, d_ = upcoming[0]
         st.sidebar.markdown(f"**Next release:** {s_} {pill(d_, fsbi=s_.startswith('Fiserv'))}", unsafe_allow_html=True)
@@ -280,7 +309,9 @@ def forecast_card(r, where, compact=False):
     sch = SCHED.get(KEY_OF.get(r.target, ""), {}); pv = PREV[PREV.target == r.target] if len(PREV) else pd.DataFrame()
     with where.container(border=True):
         status = str(r.get("status", ""))
-        if sch and sch.get("next month") == r.month:
+        if sch and sch.get("next month") == r.month and WAITING in str(sch.get("source", "")):
+            rel = f"<span class='small'>release: {WAITING}</span>"
+        elif sch and sch.get("next month") == r.month:
             rel = f"<span class='small'>release</span> {pd.Timestamp(sch['release date']):%a %d %b} {pill(sch['release date'])}"
         elif status.startswith("published"):
             rel = f"<span class='small'>already published: <b>{status.split()[-1]}%</b></span>"
@@ -297,33 +328,47 @@ def forecast_card(r, where, compact=False):
                         f"<b style='color:{RED if miss > 0 else NAVY}'>{miss:+.2f} pp</b></span>", unsafe_allow_html=True)
 
 
+def ratio_chart(tab, title, where=st, height=None):
+    """Error with FSBI ÷ error without, one bar per target; dark green = the gain passes the Clark-West test."""
+    t_ = tab.dropna(subset=["ratio"]).sort_values("ratio", ascending=False)
+    if len(t_):
+        col = np.where((t_.ratio < 1) & (t_["CW p"] < 0.10), "more accurate (significant)", np.where(t_.ratio < 1, "more accurate", "no improvement"))
+        show(px.bar(t_, x="ratio", y="target", orientation="h", color=col, color_discrete_map={"more accurate (significant)": GREEN, "more accurate": "#9fd8c5", "no improvement": GREY},
+                    title=title, labels={"ratio": "error with FSBI ÷ error without", "target": ""}).add_vline(x=1, line_dash="dash", line_color=INK), where, height=height or 140 + 30 * len(t_))
+
+
+CW_REF = "Clark, T. E. & West, K. D. (2007), Approximately normal tests for equal predictive accuracy in nested models, *Journal of Econometrics* 138(1)."
+
+
 # ================================================================== 0. overview
-if page.startswith("0"):
+if page == "0. Overview":
     header("Overview", f"FSBI release for {LIVE_M:%B %Y}: headline readings, inflation forecasts, release calendar and current signals.")
     F = D["fsbi"]; METRIC = {"Sales": "sales_index", "Transactions": "txn_index", "Ticket": "ticket_index"}
     cols = st.columns(3)
     for c, (lbl, col) in zip(cols, METRIC.items()):
-        s = with_measure(F[F.level == "National"], col, "YoY %").dropna(subset=["value"])
+        s = with_measure(F[F.level == "National"], col, "MoM %").dropna(subset=["value"])
         if len(s) >= 2:
-            c.metric(f"Small-business {lbl.lower()}, year on year", f"{s.value.iloc[-1]:+.1f}%", f"{s.value.iloc[-1] - s.value.iloc[-2]:+.1f} pp vs previous month",
+            c.metric(f"Small-Business {lbl}, Month on Month", f"{s.value.iloc[-1]:+.2f}%", f"{s.value.iloc[-1] - s.value.iloc[-2]:+.2f} pp vs previous month",
                      help={"Sales": "Card sales at small businesses.", "Transactions": "Number of card transactions: a volume measure.", "Ticket": "Sales ÷ transactions: the average purchase, a price-like measure."}[lbl])
-    st.subheader("Inflation forecasts")
+    st.caption(f"National FSBI, {LIVE_M:%B %Y} against the month before (seasonally adjusted index).")
+    st.subheader("Inflation Forecasts")
     if len(CUR):
         cols = st.columns(len(CUR))
         for c, (_, r) in zip(cols, CUR.iterrows()):
             forecast_card(r, c)
     else:
         empty_note("No live forecast in this export.")
-    st.subheader("Release calendar")
+    st.subheader("Release Calendar")
     if SCHED:
         rr = release_rows()
         st.dataframe(rr[["Release", "For", "Date", "Days left", "When"]], hide_index=True, key="release_table", **WIDE,
                      column_config={"Release": st.column_config.TextColumn(width="medium"), "Days left": st.column_config.NumberColumn(format="%d", width="small"),
                                     "When": st.column_config.TextColumn(width="large")})
-        st.caption("Dates from FRED's release calendar where available; the FSBI date is an estimate. A negative day count means the release is out and the notebook has not been rerun.")
+        st.caption("Dates from FRED's release calendar where available; the FSBI date is an estimate. A negative day count means the release is out and the notebook has not been rerun. "
+                   "'Waiting for release schedule' means the agency has not yet posted the date (for example, next year's CPI calendar).")
     c2, c3 = st.columns([1, 1.25])
     with c2:
-        st.subheader("Current signals")
+        st.subheader("Current Signals")
         LS = meta.get("latest_signals", {})
         if LS:
             for name, v in LS.items():
@@ -336,30 +381,31 @@ if page.startswith("0"):
     LBD = D["lb"]
     if has(LBD):
         with c3:
-            st.subheader("Top strategies by Sharpe")
+            st.subheader("Top Strategies by Sharpe")
             for _, r in LBD.sort_values("Sharpe", ascending=False).head(4).iterrows():
                 live = f" · live {r['Sharpe (holdout)']:.2f}" if "Sharpe (holdout)" in r and pd.notna(r["Sharpe (holdout)"]) else ""
                 st.markdown(f"<div class='signal-row'><b>{r.strategy}</b><br><span class='small'>{r.family} · Sharpe {r.Sharpe:.2f}{live} · {verdict(r)}</span></div>", unsafe_allow_html=True)
             st.caption("Design-period Sharpe. Significant: survives the Holm adjustment across all strategies.")
 
-# ================================================================== 1. FSBI explorer
-elif page.startswith("1"):
-    header("FSBI explorer", "Small-business sales, transactions and ticket by sector, sub-sector, region and state.")
-    F = D["fsbi"]; METRIC = {"Sales": "sales_index", "Transactions": "txn_index", "Ticket (sales per transaction)": "ticket_index"}
-    MEASURE_LABEL = {"Index": "Index level", "MoM %": "Month on month %", "YoY %": "Year on year %", "3-month annualised %": "3-month annualised %"}
-    regions = list(meta["regions"]); sectors = sorted(F.loc[F.level == "Sector", "name"].unique()); subsectors = sorted(F.loc[F.level == "Subsector", "name"].unique())
-    levels = [l for l in ["National", "Sector", "Subsector", "Region", "State", "Region x sector"] if (F.level == l).any()]
-    with st.container(border=True):
-        c1, c2, c3 = st.columns([1, 1.3, 2])
-        level = c1.selectbox("Level", levels, index=levels.index("Sector") if "Sector" in levels else 0, key="p1_level")
-        metric = c2.radio("Metric", list(METRIC), key="p1_metric", help="Sales = spending; transactions = volume; ticket = average purchase (price-like).")
-        measure = c3.radio("Measure", list(MEASURE_LABEL), format_func=MEASURE_LABEL.get, index=2, horizontal=True, key="p1_measure")
-        c1, c2, c3 = st.columns(3)
-        sel_regions = c1.multiselect("Regions", regions, default=regions, key="p1_regions", disabled=level not in ("Region", "State", "Region x sector"))
-        sel_sectors = c2.multiselect("Sectors", sectors, default=sectors[:5], key="p1_sectors", disabled=level not in ("Sector", "Region x sector"))
-        sel_subs = c3.multiselect("Sub-sectors", subsectors, default=subsectors[:6], key="p1_subsectors", disabled=level != "Subsector")
-    tab_tr, tab_x, tab_reg = st.tabs(["Trends", "States and sectors", "Inflation regime"])
+# ================================================================== 1. economic signals (FSBI trends + economic signals)
+elif page == "1. Economic Signals":
+    header("Economic Signals", "FSBI trends by sector, region and state, and FSBI as an early read on official activity, state economies and small-cap stocks.")
+    tab_tr, tab_ec = st.tabs(["FSBI Trends", "Economic Signals"])
     with tab_tr:
+        F = D["fsbi"]; METRIC = {"Sales": "sales_index", "Transactions": "txn_index", "Ticket (sales per transaction)": "ticket_index"}
+        MEASURE_LABEL = {"Index": "Index level", "MoM %": "Month on month %", "YoY %": "Year on year %", "3-month annualised %": "3-month annualised %"}
+        regions = list(meta["regions"]); sectors = sorted(F.loc[F.level == "Sector", "name"].unique()); subsectors = sorted(F.loc[F.level == "Subsector", "name"].unique())
+        levels = [l for l in ["National", "Sector", "Subsector", "Region", "State", "Region x sector"] if (F.level == l).any()]
+        with st.container(border=True):
+            c1, c2, c3 = st.columns([1, 1.3, 2])
+            level = c1.selectbox("Level", levels, index=levels.index("Sector") if "Sector" in levels else 0, key="p1_level")
+            metric = c2.radio("Metric", list(METRIC), key="p1_metric", help="Sales = spending; transactions = volume; ticket = average purchase (price-like). Applies to every chart on this tab.")
+            measure = c3.radio("Measure", list(MEASURE_LABEL), format_func=MEASURE_LABEL.get, index=2, horizontal=True, key="p1_measure")
+            c1, c2, c3 = st.columns(3)
+            sel_regions = c1.multiselect("Regions", regions, default=regions, key="p1_regions", disabled=level not in ("Region", "State", "Region x sector"))
+            sel_sectors = c2.multiselect("Sectors", sectors, default=sectors[:5], key="p1_sectors", disabled=level not in ("Sector", "Region x sector"))
+            sel_subs = c3.multiselect("Sub-sectors", subsectors, default=subsectors[:6], key="p1_subsectors", disabled=level != "Subsector")
+        # trends
         sub = F[F.level == level]
         if level in ("Sector", "Region x sector"):
             sub = sub[sub.name.isin(sel_sectors)]
@@ -379,9 +425,10 @@ elif page.startswith("1"):
             show(fig, height=460)
         else:
             empty_note()
-    with tab_x:
+        st.divider()
+        # states and sectors
         c1, c2 = st.columns([1, 2])
-        bm = c1.radio("Measure", ["YoY %", "MoM %"], format_func=MEASURE_LABEL.get, horizontal=True, key="p1_bmeasure")
+        bm = c1.radio("Measure (map and rankings)", ["YoY %", "MoM %"], format_func=MEASURE_LABEL.get, horizontal=True, key="p1_bmeasure")
         mlist = [m for m in months if pd.Timestamp(m) >= pd.Timestamp(months[0]) + pd.DateOffset(months=12 if bm == "YoY %" else 1)]
         pick = c2.select_slider("Month", options=mlist, value=mlist[-1], key=f"p1_month_{bm}")
         c1, c2 = st.columns([1.3, 1])
@@ -400,25 +447,75 @@ elif page.startswith("1"):
             show(px.imshow(hm, color_continuous_scale="RdBu", zmin=-lim, zmax=lim, aspect="auto", labels={"color": bm, "x": "", "y": ""}, title=f"{metric.split(' (')[0]} by sector and month ({MEASURE_LABEL[bm].lower()})"), height=420)
         else:
             empty_note("Year-on-year needs 12 months of history before the first month shown.")
-    with tab_reg:
+        st.divider()
+        # inflation regime
         R = D["regime"]
         r = R[(R.date >= t0) & (R.date <= t1)].dropna(subset=["demand_pull", "supply_squeeze"], how="all") if has(R) else pd.DataFrame()
         if len(r):
+            m_ = NOTES.mark("Each month every FSBI sector is classified by whether its **ticket** (price-like) and **transactions** (volume) are above or below their own recent trend. "
+                            "Price and volume rising together signals demand-driven inflation; price up with volume down signals supply-driven inflation. Ticket is sales ÷ transactions, so noise "
+                            "in transaction counts biases readings toward supply-squeeze: compare each line with its own history rather than with the other. "
+                            "Method after Shapiro, A. H. (2022), *Decomposing Supply- and Demand-Driven Inflation*, Federal Reserve Bank of San Francisco Working Paper 2022-18.")
             fig = go.Figure([go.Scatter(x=r.date, y=100 * r.demand_pull, name="Demand-pull: price and volume both above trend", line=dict(color=TEAL, width=2.5)),
                              go.Scatter(x=r.date, y=100 * r.supply_squeeze, name="Supply-squeeze: price above trend, volume below", line=dict(color=ORANGE, width=2.5))])
-            show(time_axes(fig), height=380, yaxis_title="share of sectors (%)", title="Which kind of inflation are small businesses seeing?")
-            how_to_read("Each month, every FSBI sector is classified by whether its **ticket** (price-like) and **transactions** (volume) are above or below their own recent trend. "
-                        "Price and volume rising together signals demand-driven inflation; price up with volume down signals supply-driven inflation (Shapiro, 2022). "
-                        "Ticket is sales ÷ transactions, so noise in transaction counts biases readings toward supply-squeeze: compare the lines with their own history rather than with each other.")
+            show(time_axes(fig), height=380, yaxis_title="share of sectors (%)", title=f"Which kind of inflation are small businesses seeing?{m_}")
         else:
             empty_note("No regime data in this export.")
-    if meta.get("sector_map"):
-        with st.expander("How FSBI sub-sectors map to ETFs and CPI components"):
+        if meta.get("sector_map"):
+            NOTES.label("How FSBI sub-sectors map to ETFs and CPI components", "The mapping used by the sector-rotation strategies (family C) and the CPI-component forecasts on the Inflation Forecasts page.")
             st.dataframe(pd.DataFrame(meta["sector_map"]), hide_index=True, **WIDE)
+        NOTES.render()
+    with tab_ec:
+        N, S, P, MP, IC = D["econ_nat"], D["econ_sec"], D["econ_state"], D["econ_map"], D["sc_ic"]
+        st.subheader("Retail Sales by Store Type")
+        if has(S):
+            m_ = NOTES.mark("Each FSBI sub-sector's sales against the Census advance retail-trade series for the same kind of store. A bar left of the dashed line means adding FSBI made the "
+                            "nowcast of the Census number more accurate; dark green means the gain passes the Clark-West test. FSBI for a month is out about ten days before the Census release. " + CW_REF)
+            c1, c2 = st.columns([1.2, 1]); ratio_chart(S, f"FSBI sub-sector sales as a nowcast of the Census series for the same store type{m_}", c1)
+            c2.dataframe(S.round(3), hide_index=True, **WIDE)
+        else:
+            empty_note("No store-type tests in this export.")
+        st.subheader("Nowcasting Official Activity")
+        if has(N):
+            m_ = NOTES.mark("Each row compares a public forecast (the series' own past) with the same forecast plus FSBI, month by month out of sample. A bar left of the dashed line means FSBI made it "
+                            "more accurate; dark green means the gain passes the Clark-West test. *Nowcast* rows forecast a month whose official number comes out after FSBI; *lead* rows forecast the "
+                            "following month. " + CW_REF)
+            c1, c2 = st.columns([1.2, 1]); ratio_chart(N, f"Does adding FSBI make the forecast more accurate?{m_}", c1)
+            c2.dataframe(N.round(3), hide_index=True, **WIDE)
+        else:
+            empty_note("No national activity tests in this export.")
+        st.subheader("State Economies")
+        if has(P):
+            c1, c2 = st.columns([1, 1.2])
+            NOTES.label("State tests", "A pooled panel of all states: does a state's FSBI help nowcast its unemployment-rate change and its Philadelphia Fed coincident index? 'Relative to the national "
+                        "average' asks whether a state's FSBI explains how that state differs from the nation, which is local information no national series carries.", where=c1)
+            c1.dataframe(P.round(3), hide_index=True, **WIDE)
+            if has(MP) and MP["corr"].notna().any():
+                show(px.choropleth(MP.dropna(), locations="state", locationmode="USA-states", color="corr", scope="usa", color_continuous_scale="RdBu", range_color=(-0.6, 0.6),
+                                   title="How closely each state's FSBI tracks its economy (correlation)"), c2, height=400)
+        else:
+            empty_note("No state tests in this export.")
+        st.subheader("Small-Cap Stocks")
+        if has(IC):
+            m_ = NOTES.mark("FSBI classifies small businesses by industry. Each month the seven FSBI sector signals are compared with the next months' returns of the matching **small-cap** sector funds, "
+                            "the **large-cap** funds for the same sectors, and the **small-minus-large** spread. A positive IC means sectors where small businesses did better went on to outperform. "
+                            "If FSBI's information reaches small firms' prices later, the small-cap and spread bars should be higher than the large-cap ones. |t| above 2 is the usual bar for a reliable "
+                            "effect; t-statistics use Newey, W. K. & West, K. D. (1987), A simple, positive semi-definite, heteroskedasticity and autocorrelation consistent covariance matrix, "
+                            "*Econometrica* 55(3). The strategies built on this are family K on the Trading Strategies page.")
+            ic = IC.copy(); ic["label"] = ic["returns"].str.replace(" sector funds", "").str.replace("small-minus-large spreads", "small minus large")
+            fig = px.bar(ic, x="horizon", y="mean IC", color="label", barmode="group", text=ic["t-stat (Newey-West)"].map(lambda v: f"t={v:.1f}"),
+                         color_discrete_map={"small-cap": ORANGE, "large-cap": NAVY, "small minus large": TEAL}, title=f"Does FSBI's sector signal predict the next months' sector returns?{m_}")
+            fig.add_hline(y=0, line_color=INK, line_width=1)
+            c1, c2 = st.columns([1.4, 1])
+            show(fig, c1, height=380, yaxis_title="average rank correlation (IC)", xaxis_title="")
+            c2.dataframe(IC.round(3), hide_index=True, **WIDE)
+        else:
+            empty_note("No small-cap tests in this export (notebook section 5.K).")
+        NOTES.render()
 
 # ================================================================== 2. inflation forecasts
-elif page.startswith("2"):
-    header("Inflation forecasts", "First-print CPI, core CPI, PCE and core PCE forecasts against the Cleveland Fed nowcast and Kalshi.")
+elif page == "2. Inflation Forecasts":
+    header("Inflation Forecasts", "First-print CPI, core CPI, PCE and core PCE forecasts against the Cleveland Fed nowcast and Kalshi.")
     I = D["inf"]; oos = I[I.model != HIST]
     c1, c2, c3 = st.columns([2, 1, 1.4])
     target = c1.radio("Target", TARGETS, horizontal=True, key="p2_target"); freq2 = c2.radio("Measure", ["MoM", "YoY"], horizontal=True, key="p2_freq", help="Month on month or year on year.")
@@ -431,13 +528,13 @@ elif page.startswith("2"):
     def errors(tg, freq, model=None):
         g = oos[(oos.target == tg) & (oos.model == (model or unc_model))]
         return (g.actual - g.forecast).dropna() if freq == "MoM" else (g.actual_yoy - g.forecast_yoy).dropna()
-    tab_now, tab_hist, tab_drv, tab_fsbi = st.tabs(["Live forecast", "Track record", "Feature importance", "FSBI vs inflation"])
+    tab_now, tab_hist, tab_drv, tab_fsbi = st.tabs(["Live Forecast", "Track Record", "Feature Importance", "FSBI vs. Inflation"])
     with tab_now:
         if len(CUR):
             cols = st.columns(len(CUR))
             for c, (_, r) in zip(cols, CUR.iterrows()):
                 forecast_card(r, c)
-            st.markdown(f"#### Will {target} come in above a given level?")
+            st.markdown(f"#### Will {target} Come in Above a Given Level?")
             row = CUR[CUR.target == target].iloc[0] if (CUR.target == target).any() else CUR.iloc[0]
             c1, c2 = st.columns([1, 3])
             freq = c1.radio("Measure", ["MoM", "YoY"], horizontal=True, key="ou_freq")
@@ -445,6 +542,9 @@ elif page.startswith("2"):
             if point is None or pd.isna(point) or len(e) < 5:
                 empty_note("Not enough past forecast errors for this target and measure.")
             else:
+                m_ = NOTES.mark(f"The forecast distribution is normal, centred on the live forecast, with the standard deviation of the past out-of-sample errors of the model chosen under "
+                                f"*Uncertainty settings* ({unc_model}). 'Using past errors' adds each past error to today's forecast instead, with no normal assumption. The ladder matches "
+                                "Kalshi's 'above K' contracts: compare it with market prices to see where the model and the market disagree.")
                 sd = e.std(); thr = c1.number_input("Level K (%)", value=float(round(point, 1)), step=0.1, format="%.2f", key=f"ou_thr_{row.target}_{freq}")
                 p_norm = 1 - float(ncdf((thr - point) / sd)); p_emp = float(((point + e.values) > thr).mean())
                 c1.metric(f"Chance {row.target} {freq} > {thr:.2f}%", f"{p_norm:.0%}"); c1.caption(f"{p_emp:.0%} using the {len(e)} past forecast errors directly.")
@@ -455,17 +555,17 @@ elif page.startswith("2"):
                 fig.add_vline(x=point, line_dash="dash", line_color=INK, annotation_text=f"forecast {point:.2f}%")
                 with c2:
                     cc1, cc2 = st.columns([1.35, 1])
-                    show(fig, cc1, height=300, title=f"{row.target} {freq}: range of likely outcomes", xaxis_title="%", yaxis_visible=False)
+                    show(fig, cc1, height=300, title=f"{row.target} {freq}: range of likely outcomes{m_}", xaxis_title="%", yaxis_visible=False)
                     ks = np.round(np.arange(np.floor((point - 3 * sd) * 10) / 10, point + 3 * sd, 0.1), 1)
                     ladder = pd.DataFrame({"Above": ks, "Chance": 1 - ncdf((ks - point) / sd), "Past errors": [((point + e.values) > k).mean() for k in ks]})
                     cc2.dataframe(ladder, height=300, hide_index=True, **WIDE, column_config={"Above": st.column_config.NumberColumn(format="%.1f%%", width="small"),
                                   "Chance": st.column_config.ProgressColumn("Chance (model)", format="percent", min_value=0, max_value=1), "Past errors": st.column_config.NumberColumn("Using past errors", format="percent", width="small")})
-                st.caption("The ladder matches Kalshi's 'above K' contracts: compare it with market prices to see where the model and the market disagree.")
             if len(PREV):
-                with st.expander("Last month: every forecast against the first print"):
-                    st.dataframe(PREV.set_index("target").round(3), **WIDE)
+                st.markdown("#### Last Month: Every Forecast Against the First Print")
+                st.dataframe(PREV.set_index("target").round(3), **WIDE)
         else:
             empty_note("No live forecast in this export.")
+        NOTES.render()
     with tab_hist:
         c1, c2 = st.columns([1.3, 2])
         per = c1.radio("Score which months?", ["Design period", "Live track record", "All"], horizontal=True, key="p2_period",
@@ -488,6 +588,8 @@ elif page.startswith("2"):
         if not st.toggle("Show the full history of published prints", value=False, key="p2_hist") and len(d):
             hist = hist[hist.date.between(d.date.min(), d.date.max())]
         if len(hist) or len(d):
+            m_band = NOTES.mark(f"The shaded band is a {level}% interval: the forecast ± {zq:.2f} × the standard deviation of the first-listed model's past out-of-sample errors. "
+                                "The purple shading marks the live period, after the design was fixed.")
             fig = go.Figure()
             if chosen and len(d):
                 g0 = d[d.model == chosen[0]].sort_values("date"); a0 = oos[(oos.target == target) & (oos.model == chosen[0])]; s0 = (a0[acol] - a0[fcol]).std()
@@ -498,44 +600,57 @@ elif page.startswith("2"):
             for m, g in d.groupby("model"):
                 fig.add_trace(go.Scatter(x=g.date, y=g[fcol], mode="lines+markers", name=m, marker=dict(size=4), line=dict(color=SERIES_COLOR.get(m), dash="dot" if m in (NOWCAST, KALSHI) else "solid", width=2)))
             shade_live(fig, end=max(d.date.max() if len(d) else t1, hist.date.max() if len(hist) else t1) + pd.offsets.MonthEnd(0))
-            show(time_axes(fig), height=440, title=f"{target} {freq2}: published vs forecast (the last point is the live forecast)", yaxis_title="%")
+            show(time_axes(fig), height=440, title=f"{target} {freq2}: published vs forecast (the last point is the live forecast){m_band}", yaxis_title="%")
         else:
             empty_note()
         if len(sc):
+            m_sc = NOTES.mark("**Typical error** is the root-mean-square forecast error in percentage points. **Error vs nowcast** below 1 means the model beat the Cleveland Fed's free forecast. "
+                              "**R²** = 1 − SSE/SST: 1 is perfect, 0 matches always forecasting the average print, and negative is worse than that. Negative R² is common for monthly inflation, "
+                              "which is very noisy; whether a model is useful is the comparison with the nowcast, not R². **Exact to 0.1** is the share of months where the forecast rounds to the "
+                              "published print, the precision Kalshi contracts settle on.")
             c1, c2 = st.columns([1.35, 1])
+            NOTES.label("Model scores", where=c1, mark=m_sc)
             c1.dataframe(sc.reset_index().rename(columns={"index": "model"}), height=380, hide_index=True, **WIDE, column_config={
                 "RMSE": st.column_config.NumberColumn("Typical error (RMSE, pp)", format="%.3f"), "MAE": st.column_config.NumberColumn("MAE (pp)", format="%.3f"),
                 "R2": st.column_config.NumberColumn("R²", format="%.2f"), "RMSE / nowcast": st.column_config.NumberColumn("Error vs nowcast", format="%.2f", help="Below 1 = more accurate than the nowcast."),
                 "hits 0.1 bucket": st.column_config.NumberColumn("Exact to 0.1", format="percent"), "months": st.column_config.NumberColumn("Months", format="%d")})
             top = sc.head(12).reset_index().rename(columns={"index": "model"}).iloc[::-1]
             fig = px.bar(top, x="RMSE / nowcast", y="model", orientation="h", color=np.where(top["RMSE / nowcast"] < 1, "beats the nowcast", "does not"),
-                         color_discrete_map={"beats the nowcast": TEAL, "does not": GREY}, title="Error relative to the nowcast (below 1 beats it)")
-            fig.add_vline(x=1, line_dash="dash", line_color=INK); show(fig, c2, height=380, yaxis_title="", xaxis_title="RMSE ÷ nowcast RMSE")
-            how_to_read("**Typical error** is the root-mean-square forecast error in percentage points. **Error vs nowcast** below 1 means the model beat the Cleveland Fed's free forecast. "
-                        "**R²** = 1 − SSE/SST: 1 is perfect, 0 matches always forecasting the average print, and negative is worse than that. Negative R² is common for monthly inflation, which is very noisy; "
-                        "whether a model is useful is the comparison with the nowcast, not R².")
+                         color_discrete_map={"beats the nowcast": TEAL, "does not": GREY}, title=f"Error relative to the nowcast (below 1 beats it){m_sc}")
+            fig.add_vline(x=1, line_dash="dash", line_color=INK); show(fig, c2, height=400, yaxis_title="", xaxis_title="RMSE ÷ nowcast RMSE")
         if len(d):
             show(time_axes(px.bar(d.assign(error=d[acol] - d[fcol]), x="date", y="error", color="model", barmode="group", color_discrete_map=SERIES_COLOR,
                                   title="Forecast misses (published minus forecast, pp)")), height=320, yaxis_title="pp")
+        NOTES.render()
     with tab_drv:
         L = D["ladder"]
         c1, c2 = st.columns([1.15, 1])
         if has(L):
             with c1:
                 lm = st.radio("Model", list(L.model.unique()), horizontal=True, key="p2_ladder_model")
+                m_ = NOTES.mark("The feature-set ladder: each row adds one block of inputs (own lags, then macro and market data, then FSBI national, sector and regional series, then Kalshi) and "
+                                "reports the walk-forward RMSE divided by the nowcast's. Green cells beat the nowcast; a row that turns greener than the one above shows the added block helped.")
                 Mx = L[L.model == lm].pivot(index="set", columns="target", values="ratio").reindex(index=list(dict.fromkeys(L["set"])))
-                show(px.imshow(Mx, text_auto=".2f", color_continuous_scale="RdYlGn_r", zmin=0.7, zmax=1.3, aspect="auto"), height=390, title="Error vs nowcast as information is added (green beats it)",
+                show(px.imshow(Mx, text_auto=".2f", color_continuous_scale="RdYlGn_r", zmin=0.7, zmax=1.3, aspect="auto"), height=390, title=f"Error vs nowcast as information is added (green beats it){m_}",
                      coloraxis_showscale=False, xaxis_title="", yaxis_title="")
         with c2:
+            m_cw = None
             for title, key in (("Does removing FSBI hurt? (Clark-West p below 0.10 = FSBI helps)", "ablation"), ("With vs without FSBI, by benchmark", "anchor")):
                 if has(D[key]):
+                    if m_cw is None:
+                        m_cw = NOTES.mark("Both tables refit each model without the FSBI inputs and compare out-of-sample errors. The Clark-West test adjusts for the extra noise a larger nested "
+                                          "model carries, so a p-value below 0.10 means FSBI genuinely improves the forecast. 'By benchmark' anchors the models on the nowcast or Kalshi and asks "
+                                          "whether FSBI adds to the surprise over that benchmark. " + CW_REF)
                     t_ = D[key][D[key].target == target] if "target" in D[key] else D[key]
-                    st.markdown(f"**{title}**"); st.dataframe(t_.round(3), hide_index=True, **WIDE)
+                    NOTES.label(title, mark=m_cw); st.dataframe(t_.round(3), hide_index=True, **WIDE)
         IM = D["imp"][D["imp"].target == target] if has(D["imp"]) else pd.DataFrame()
-        st.markdown(f"#### Which inputs the models rely on: {target}")
+        st.markdown(f"#### Which Inputs the Models Rely On: {target}")
         if IM.empty:
             empty_note("No feature importance in this export.")
         else:
+            m_pi = NOTES.mark("Permutation importance: how much a fitted model's error rises when one input is shuffled. It describes what each model leans on; whether an input *improves* forecasts "
+                              "out of sample is the ladder and the Clark-West test above. Breiman, L. (2001), Random forests, *Machine Learning* 45(1); Fisher, A., Rudin, C. & Dominici, F. (2019), "
+                              "All models are wrong, but many are useful, *Journal of Machine Learning Research* 20(177).")
             views = list(IM["view"].unique()); head = [v for v in ("Overall (mean of models)", "Online-selected forecast") if v in views]; views = head + [v for v in views if v not in head]
             c1, c2, c3 = st.columns([1.2, 1.2, 1])
             view_a = c1.selectbox("View", views, index=0, key="imp_view"); view_b = c2.selectbox("Compare with", ["(none)"] + views, index=min(2, len(views)), key="imp_compare")
@@ -548,17 +663,12 @@ elif page.startswith("2"):
                     col.info(f"{v}: no inputs selected (the model predicts the benchmark plus a constant).")
                 else:
                     show(px.bar(x.assign(pct=100 * x.share), x="pct", y="feature", orientation="h", color="block", color_discrete_map=BLOCK_COLOR, category_orders={"feature": list(x.feature[::-1])}),
-                         col, height=150 + 24 * len(x), title=v, xaxis_title="share of importance (%)", yaxis_title="")
+                         col, height=150 + 24 * len(x), title=f"{v}{m_pi}", xaxis_title="share of importance (%)", yaxis_title="")
             share = IM.groupby(["view", "block"]).share.sum().unstack().reindex(index=views[::-1], columns=list(BLOCK_COLOR)).fillna(0) * 100
             if share.values.sum() > 0:
                 show(go.Figure([go.Bar(y=share.index, x=share[b], name=b, orientation="h", marker_color=c) for b, c in BLOCK_COLOR.items()]), height=420, barmode="stack",
-                     title="Where each model's signal comes from (%)", xaxis_title="share of importance (%)")
-            how_to_read("Permutation importance: how much a fitted model's error rises when one input is shuffled. It describes what each model leans on; "
-                        "whether an input *improves* forecasts out of sample is the ladder and the Clark-West test above.")
-        with st.expander("Granular models: CPI components and regional CPI"):
-            for title, key in (("CPI components from matched FSBI sub-sectors", "comp"), ("Regional CPI from regional FSBI", "regtest")):
-                if has(D[key]):
-                    st.markdown(f"**{title}**"); st.dataframe(D[key].round(3), hide_index=True, **WIDE)
+                     title=f"Where each model's signal comes from (%){m_pi}", xaxis_title="share of importance (%)")
+        NOTES.render()
     with tab_fsbi:
         F = D["fsbi"]; c1, c2, c3, c4 = st.columns(4)
         lvl = c1.selectbox("FSBI level", [l for l in ["National", "Sector", "Subsector", "Region"] if (F.level == l).any()], key="p2_lvl"); names = sorted(F.loc[F.level == lvl, "name"].unique())
@@ -577,112 +687,321 @@ elif page.startswith("2"):
             show(px.bar(lc, x="lead", y="r", range_y=(-1, 1), color_discrete_sequence=[ORANGE]), c2, height=390, title="Correlation by lead", xaxis_title="FSBI leads by (months)", yaxis_title="correlation")
         else:
             empty_note("Too few overlapping months for this FSBI series and target in the timeline.")
+        st.divider()
+        m_gr = None
+        for title, key in (("CPI Components from Matched FSBI Sub-Sector Tickets", "comp"), ("Regional CPI from Regional FSBI", "regtest")):
+            if has(D[key]):
+                if m_gr is None:
+                    m_gr = NOTES.mark("Granular models. Each CPI component (or Census region's CPI) is forecast from public information, then again with the matched FSBI sub-sector ticket "
+                                      "(or that region's FSBI) added, month by month out of sample. A bar left of the dashed line means FSBI made the forecast more accurate; dark green means "
+                                      "the gain passes the Clark-West test. " + CW_REF)
+                st.markdown(f"#### {title}")
+                t_ = D[key].rename(columns={D[key].columns[0]: "target"})
+                c1, c2 = st.columns([1.2, 1])
+                if {"ratio", "CW p"} <= set(t_.columns):
+                    ratio_chart(t_, f"Error with FSBI ÷ error without{m_gr}", c1)
+                c2.dataframe(t_.round(3), hide_index=True, **WIDE)
+        NOTES.render()
 
 # ================================================================== 3. trading strategies
-elif page.startswith("3"):
-    header("Trading strategies", "All FSBI strategies on one set of costs and significance tests.")
+elif page == "3. Trading Strategies":
+    header("Trading Strategies", "All FSBI strategies on one set of costs and significance tests.")
     T, TR, LBD, WRET = D["strat"], D["trades"], D["lb"], D["wret"]
     if T.empty:
         empty_note("No strategies in this export."); st.stop()
-    if len(LBD):
-        LBD = LBD.assign(Verdict=LBD.apply(verdict, axis=1))
-        n_sig = int((LBD["Holm p"] < 0.10).sum()); n_prom = int((LBD.Verdict == "Promising").sum())
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Strategies tested", len(LBD)); m2.metric("Significant after correction", n_sig, help="Holm-adjusted p below 0.10.")
-        m3.metric("Promising (raw p < 0.10)", n_prom); m4.metric("Best design-period Sharpe", f"{LBD.Sharpe.max():.2f}")
-        st.subheader("Leaderboard")
-        c1, c3, c4 = st.columns([1.2, 1.2, 1.4])
-        RANK_LABEL = {"Sharpe": "Sharpe ratio", "Sortino": "Sortino ratio", "Calmar": "Calmar ratio", "ann. return (%)": "Return per year", "max DD (%)": "Max drawdown (smallest first)",
-                      "profit factor": "Profit factor", "trade win rate": "Win rate"}
-        rank_opts = [RANK_LABEL[m] for m in RANK_LABEL if m in LBD]           # friendly labels as the options themselves
-        rank_by = {v: k for k, v in RANK_LABEL.items()}[c1.selectbox("Rank by", rank_opts, key="lb_rank")]
-        fams_all = sorted(LBD.family.dropna().unique())
-        fam_sel = st.pills("Families", fams_all, selection_mode="multi", default=fams_all, key="lb_src") if hasattr(st, "pills") else st.multiselect("Families", fams_all, default=fams_all, key="lb_src")
-        sig_only = c3.checkbox("Significant only", value=False, key="lb_sig", help="Only strategies whose Holm-adjusted p-value is below 0.10.")
-        topn = c4.slider("Show top", 3, max(4, min(45, len(LBD))), min(12, len(LBD)), key="lb_n")
-        L = LBD[LBD.family.isin(fam_sel or fams_all)]
-        if sig_only:
-            L = L[L["Holm p"] < 0.10]
-        L = L.dropna(subset=[rank_by]).sort_values(rank_by, ascending=False).head(topn).reset_index(drop=True)
-        if len(L):
-            all_cols = st.toggle("Show every statistic", value=False, key="lb_all")
-            base_cols = ["strategy", "Verdict", "Sharpe", "ann. return (%)", "max DD (%)", "trade win rate", "Holm p", "Sharpe (holdout)"]
-            extra_cols = ["family", "trades", "Sortino", "Calmar", "profit factor", "bootstrap p", "reality-check p", "placebo p", "Sharpe, 1-day delay", "beta to SPY", "months (holdout)"]
-            tb = L[[c for c in base_cols + (extra_cols if all_cols else []) if c in L]].copy(); tb.insert(0, "#", range(1, len(tb) + 1))
-            if "trade win rate" in tb:
-                tb["trade win rate"] = 100 * tb["trade win rate"]
-            ccfg = {"strategy": st.column_config.TextColumn("Strategy", width="large"), "Sharpe": st.column_config.NumberColumn("Sharpe", format="%.2f"),
-                    "ann. return (%)": st.column_config.NumberColumn("Return / yr", format="%.1f%%"), "max DD (%)": st.column_config.NumberColumn("Max drawdown", format="%.1f%%"),
-                    "trade win rate": st.column_config.NumberColumn("Win rate", format="%.0f%%"), "Holm p": st.column_config.NumberColumn("Adjusted p", format="%.3f", help="Holm-adjusted for every strategy tried."),
-                    "Sharpe (holdout)": st.column_config.NumberColumn("Live Sharpe", format="%.2f", help=f"Since {DESIGN_END:%b %Y}, never used to choose anything."),
-                    "bootstrap p": st.column_config.NumberColumn("Raw p", format="%.3f"), "reality-check p": st.column_config.NumberColumn("Reality-check p", format="%.3f"),
-                    "placebo p": st.column_config.NumberColumn("Placebo p", format="%.3f"), "Sharpe, 1-day delay": st.column_config.NumberColumn("Sharpe if 1 day late", format="%.2f"),
-                    "Sortino": st.column_config.NumberColumn(format="%.2f"), "Calmar": st.column_config.NumberColumn(format="%.2f"), "profit factor": st.column_config.NumberColumn("Profit factor", format="%.2f"),
-                    "beta to SPY": st.column_config.NumberColumn("Beta to SPY", format="%.2f")}
-            ev = st.dataframe(tb, hide_index=True, on_select="rerun", selection_mode="single-row", key="lb_table", column_config=ccfg, height=min(36 * len(tb) + 40, 560), **WIDE)
-            with st.expander("Chart view"):
+    tab_res, tab_cmb, tab_mc = st.tabs(["Strategy Results", "Combinations & Reversals", "Monte Carlo Risk"])
+    with tab_res:
+        if len(LBD):
+            LBD = LBD.assign(Verdict=LBD.apply(verdict, axis=1))
+            n_sig = int((LBD["Holm p"] < 0.10).sum()); n_prom = int((LBD.Verdict == "Promising").sum())
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Strategies tested", len(LBD)); m2.metric("Significant after correction", n_sig, help="Holm-adjusted p below 0.10.")
+            m3.metric("Promising (raw p < 0.10)", n_prom); m4.metric("Best design-period Sharpe", f"{LBD.Sharpe.max():.2f}")
+            st.subheader("Leaderboard")
+            c1, c3, c4 = st.columns([1.2, 1.2, 1.4])
+            RANK_LABEL = {"Sharpe": "Sharpe ratio", "Sortino": "Sortino ratio", "Calmar": "Calmar ratio", "ann. return (%)": "Return per year", "max DD (%)": "Max drawdown (smallest first)",
+                          "profit factor": "Profit factor", "trade win rate": "Win rate"}
+            rank_opts = [RANK_LABEL[m] for m in RANK_LABEL if m in LBD]
+            rank_by = {v: k for k, v in RANK_LABEL.items()}[c1.selectbox("Rank by", rank_opts, key="lb_rank")]
+            fams_all = sorted(LBD.family.dropna().unique())
+            fam_sel = st.pills("Families", fams_all, selection_mode="multi", default=fams_all, key="lb_src") if hasattr(st, "pills") else st.multiselect("Families", fams_all, default=fams_all, key="lb_src")
+            sig_only = c3.checkbox("Significant only", value=False, key="lb_sig", help="Only strategies whose Holm-adjusted p-value is below 0.10.")
+            topn = c4.slider("Show top", 3, max(4, min(45, len(LBD))), min(12, len(LBD)), key="lb_n")
+            L = LBD[LBD.family.isin(fam_sel or fams_all)]
+            if sig_only:
+                L = L[L["Holm p"] < 0.10]
+            L = L.dropna(subset=[rank_by]).sort_values(rank_by, ascending=False).head(topn).reset_index(drop=True)
+            if len(L):
+                m_lb = NOTES.mark("**Verdicts.** *Significant*: survives the Holm correction for the number of strategies tried (Holm, S. (1979), A simple sequentially rejective multiple test "
+                                  "procedure, *Scandinavian Journal of Statistics* 6(2)). *Promising*: positive with a raw p-value below 0.10, but not after the correction. *Inconclusive*: positive but "
+                                  "indistinguishable from luck. *Negative*: lost money in the design period. **Extra tests** (toggle *Show every statistic*): the *reality-check p* asks how often the "
+                                  "best strategy on a board with no real edge would look this good (White, H. (2000), A reality check for data snooping, *Econometrica* 68(5)); the *placebo p* shuffles "
+                                  "the signal to check that the signal, not the instruments, earned the return; *Sharpe if 1 day late* tests sensitivity to execution timing. "
+                                  f"Statistics cover the design period (before {DESIGN_END:%b %Y}); Live Sharpe is the record since. **Research basis by family:** "
+                                  + "; ".join(f"{k}: {v}" for k, v in meta.get("references", {}).items()))
+                all_cols = st.toggle("Show every statistic", value=False, key="lb_all")
+                base_cols = ["strategy", "Verdict", "Sharpe", "ann. return (%)", "max DD (%)", "trade win rate", "Holm p", "Sharpe (holdout)"]
+                extra_cols = ["family", "trades", "Sortino", "Calmar", "profit factor", "bootstrap p", "reality-check p", "placebo p", "Sharpe, 1-day delay", "beta to SPY", "months (holdout)"]
+                tb = L[[c for c in base_cols + (extra_cols if all_cols else []) if c in L]].copy(); tb.insert(0, "#", range(1, len(tb) + 1))
+                if "trade win rate" in tb:
+                    tb["trade win rate"] = 100 * tb["trade win rate"]
+                ccfg = {"strategy": st.column_config.TextColumn("Strategy", width="large"), "Sharpe": st.column_config.NumberColumn("Sharpe", format="%.2f"),
+                        "ann. return (%)": st.column_config.NumberColumn("Return / yr", format="%.1f%%"), "max DD (%)": st.column_config.NumberColumn("Max drawdown", format="%.1f%%"),
+                        "trade win rate": st.column_config.NumberColumn("Win rate", format="%.0f%%"), "Holm p": st.column_config.NumberColumn("Adjusted p", format="%.3f", help="Holm-adjusted for every strategy tried."),
+                        "Sharpe (holdout)": st.column_config.NumberColumn("Live Sharpe", format="%.2f", help=f"Since {DESIGN_END:%b %Y}, never used to choose anything."),
+                        "bootstrap p": st.column_config.NumberColumn("Raw p", format="%.3f"), "reality-check p": st.column_config.NumberColumn("Reality-check p", format="%.3f"),
+                        "placebo p": st.column_config.NumberColumn("Placebo p", format="%.3f"), "Sharpe, 1-day delay": st.column_config.NumberColumn("Sharpe if 1 day late", format="%.2f"),
+                        "Sortino": st.column_config.NumberColumn(format="%.2f"), "Calmar": st.column_config.NumberColumn(format="%.2f"), "profit factor": st.column_config.NumberColumn("Profit factor", format="%.2f"),
+                        "beta to SPY": st.column_config.NumberColumn("Beta to SPY", format="%.2f")}
+                NOTES.label("Strategies ranked (select a row for its detail below)", mark=m_lb)
+                ev = st.dataframe(tb, hide_index=True, on_select="rerun", selection_mode="single-row", key="lb_table", column_config=ccfg, height=min(36 * len(tb) + 40, 560), **WIDE)
                 bar = L.iloc[::-1].assign(label=[f"{n[:60]}" for n in L.iloc[::-1].strategy])
                 fig = px.bar(bar, x=rank_by, y="label", orientation="h", color="Verdict", color_discrete_map={"Significant": GREEN, "Promising": AMBER, "Inconclusive": GREY, "Negative": RED},
-                             title=f"Top {len(L)} by {RANK_LABEL[rank_by].lower()}")
+                             title=f"Top {len(L)} by {RANK_LABEL[rank_by][0].lower() + RANK_LABEL[rank_by][1:] if rank_by not in ('Sharpe', 'Sortino', 'Calmar') else RANK_LABEL[rank_by]}{m_lb}")
                 show(fig, height=max(330, 30 * len(L) + 140), yaxis_title="", xaxis_title=RANK_LABEL[rank_by])
-            rows_sel = list(getattr(getattr(ev, "selection", None), "rows", []) or [])
-            if rows_sel and st.session_state.get("lb_applied") != L.at[rows_sel[0], "strategy"]:
-                chosen = L.at[rows_sel[0], "strategy"]; fam_c = T.loc[T.strategy == chosen, "family"]
-                if len(fam_c):
-                    st.session_state["p3_family"], st.session_state["p3_strategy"] = fam_c.iloc[0], chosen
-                st.session_state["lb_applied"] = chosen
-            st.caption(f"Statistics cover the design period (before {DESIGN_END:%b %Y}); Live Sharpe is the record since. Select a row for detail.")
-            how_to_read("**Verdicts.** *Significant*: survives the Holm correction for the number of strategies tried. *Promising*: positive with a raw p-value below 0.10, but not after the correction. "
-                        "*Inconclusive*: positive but indistinguishable from luck. *Negative*: lost money in the design period.\n\n"
-                        "**Extra tests** (toggle *Show every statistic*): the *reality-check p* asks how often the best strategy on a board with no real edge would look this good; the *placebo p* shuffles the signal "
-                        "to check that the signal, not the instruments, earned the return; *Sharpe if 1 day late* tests sensitivity to execution timing.\n\n"
-                        "**Research basis by family:** " + "; ".join(f"{k}: {v}" for k, v in meta.get("references", {}).items()))
-        else:
-            empty_note("No strategy matches these filters.")
+                rows_sel = list(getattr(getattr(ev, "selection", None), "rows", []) or [])
+                if rows_sel and st.session_state.get("lb_applied") != L.at[rows_sel[0], "strategy"]:
+                    chosen = L.at[rows_sel[0], "strategy"]; fam_c = T.loc[T.strategy == chosen, "family"]
+                    if len(fam_c):
+                        st.session_state["p3_family"], st.session_state["p3_strategy"] = fam_c.iloc[0], chosen
+                    st.session_state["lb_applied"] = chosen
+            else:
+                empty_note("No strategy matches these filters.")
+        st.subheader("Strategy Detail")
+        c1, c2 = st.columns([1, 2.2])
+        fams = sorted(T.family.unique())
+        if st.session_state.get("p3_family") not in fams:
+            st.session_state.pop("p3_family", None)
+        fam = c1.selectbox("Family", fams, key="p3_family", **({} if "p3_family" in st.session_state else {"index": fams.index("C. Sector rotation") if "C. Sector rotation" in fams else 0}))
+        pool = T[T.family == fam]; rk = pool.groupby("strategy").ret.apply(lambda r: r.mean() / r.std() * np.sqrt(12) if r.std() > 0 else -9).sort_values(ascending=False)
+        if st.session_state.get("p3_strategy") not in list(rk.index):
+            st.session_state.pop("p3_strategy", None)
+        strat = c2.selectbox("Strategy (best first)", list(rk.index), format_func=lambda n: f"{n}   (Sharpe {rk[n]:.2f})", key="p3_strategy")
+        S0 = pool[pool.strategy == strat].set_index("date").sort_index(); r_all = S0.ret; r_win = r_all[(r_all.index >= t0) & (r_all.index <= t1 + pd.offsets.MonthEnd(1))]
+        spec = SPECS.get(strat, {"type": "fixed"}); k_ = kid(strat)
+        instr = (", ".join(f"{'long' if w > 0 else 'short'} {asset_name(a)}" for a, w in spec.get("legs", {}).items()) if spec.get("legs")
+                 else ("rank the assets, long the top group and short the bottom group" if spec["type"] == "xs" else "see the notebook"))
+        m = metrics(r_win)
+        with st.container(border=True):
+            st.markdown(f"#### {strat}")
+            st.markdown(meta.get("family_about", {}).get(fam, ""))
+            st.markdown(f"**Trade:** {instr} when the signal is positive (reversed when negative) · **Held:** {spec.get('window', 'see the notebook')} · **Months shown:** {len(r_win)} of {len(r_all)}")
+            mc = st.columns(6)
+            for c, (k, v, hlp) in zip(mc, [("Sharpe", fnum(m.get("Sharpe")), GLOSSARY["Sharpe ratio"]), ("Return / yr", fnum(m.get("ann. return %"), "{:+.1f}%"), None),
+                                           ("Win rate", fnum(m.get("win rate"), "{:.0%}"), None), ("Total return", fnum(m.get("ROI %"), "{:+.1f}%"), None),
+                                           ("Volatility / yr", fnum(m.get("ann. vol %"), "{:.1f}%"), None), ("Max drawdown", fnum(m.get("max drawdown %"), "{:.1f}%"), GLOSSARY["Drawdown"])]):
+                c.metric(k, v, help=hlp)
+            if len(LBD) and (LBD.strategy == strat).any():
+                lr = LBD[LBD.strategy == strat].iloc[0]; rank_ = int((LBD.Sharpe > lr.Sharpe).sum()) + 1
+                plain = {"Significant": "its result is unlikely to be luck even after allowing for every strategy tried.",
+                         "Promising": "its result looks real on its own, but not after allowing for every strategy tried.",
+                         "Inconclusive": "it made money, but no more than luck would explain.", "Negative": "it lost money in the design period."}[lr.Verdict]
+                live = f" Since {DESIGN_END:%b %Y} (live) its Sharpe is {lr['Sharpe (holdout)']:.2f}." if "Sharpe (holdout)" in lr and pd.notna(lr["Sharpe (holdout)"]) else ""
+                st.info(f"**{lr.Verdict}** · rank {rank_} of {len(LBD)} by Sharpe ({lr.Sharpe:.2f}, {int(lr.trades)} trades, adjusted p = {lr['Holm p']:.3f}): {plain}{live}")
+        if (fam.startswith("L.") or "fixed income" in fam.lower()) and has(D["fi_grid"]):
+            st.markdown("#### Fixed Income Prototype Grid")
+            fg = D["fi_grid"]; gp = fg.pivot_table(index="pair", columns="signal type", values="Sharpe", aggfunc="first")
+            m_fi = NOTES.mark(f"Every fixed-income pair crossed with every FSBI signal type before family L was registered (notebook 5.L): {len(fg)} backtests, {int((fg.p < 0.10).sum())} at raw "
+                              f"p < 0.10, {int((fg['Holm p'] < 0.10).sum())} after the Holm adjustment. Sharpe ratios are gross of costs over the design period. The grid's pairs are not "
+                              "duration-matched; the registered family L strategies are.")
+            c1, c2 = st.columns([1, 1.2])
+            show(px.imshow(gp, color_continuous_scale="RdBu_r", zmin=-2, zmax=2, aspect="auto", text_auto=".2f", labels={"x": "", "y": "", "color": "Sharpe"}), c1, height=160 + 24 * len(gp),
+                 title=f"Annualised Sharpe by pair and signal type (gross, design period){m_fi}")
+            c2.dataframe(fg.sort_values("Sharpe", ascending=False).round(3), hide_index=True, **WIDE)
+        tab_bt, tab_lab, tab_risk = st.tabs(["Backtest", "Sensitivity", "Next-Month Risk (Monte Carlo)"])
+        lab = {"ret": None, "pos": None, "now_pos": None, "now_text": None, "bench": None, "pos_label": None}
+        base = TR[TR.strategy == strat].set_index("date").ret.sort_index() if has(TR) else pd.Series(dtype=float)
+        with tab_bt:
+            compare = st.multiselect("Compare with other strategies", [s for s in T.strategy.unique() if s != strat], key=f"cmp_{k_}")
+            cmp = T[T.strategy.isin([strat] + compare) & (T.date >= t0) & (T.date <= t1 + pd.offsets.MonthEnd(1))].sort_values("date")
+            if len(cmp):
+                cmp = cmp.assign(growth=cmp.groupby("strategy").ret.transform(lambda r: (1 + r).cumprod()))
+                start_ = cmp.groupby("strategy", as_index=False).date.min().assign(date=lambda x: x.date - pd.offsets.MonthBegin(1), ret=0.0, growth=1.0)
+                cmp = pd.concat([start_, cmp], ignore_index=True).sort_values(["strategy", "date"]); c1, c2 = st.columns(2)   # every curve starts at $1
+                show(shade_live(time_axes(px.line(cmp, x="date", y="growth", color="strategy", title="Growth of $1, net of costs")).add_hline(y=1, line_color=GREY), cmp.date.max()), c1, height=380, yaxis_title="")
+                dd = cmp.assign(drawdown=cmp.groupby("strategy").growth.transform(lambda c: 100 * (c / c.cummax() - 1)))
+                show(time_axes(px.area(dd, x="date", y="drawdown", color="strategy", title="Drawdown from the previous peak (%)")).update_traces(stackgroup=None, fill="tozeroy"), c2, height=380, yaxis_title="%")
+                if len(r_win):
+                    show(time_axes(px.bar(x=r_win.index, y=r_win.values * 100, color=np.where(r_win.values > 0, "gain", "loss"), color_discrete_map={"gain": TEAL, "loss": RED}, labels={"y": "%"},
+                                          title="Result each month (%)")), height=300, showlegend=False)
+            else:
+                empty_note()
+            DDy = D["daily"]
+            if has(DDy) and (DDy.strategy == strat).any():
+                dd_ = DDy[(DDy.strategy == strat) & (DDy.date >= t0) & (DDy.date <= t1 + pd.offsets.MonthEnd(1))].sort_values("date")
+                if len(dd_) > 3:
+                    show(time_axes(px.line(dd_.assign(pnl=((1 + dd_.ret).cumprod() - 1) * POSITION), x="date", y="pnl", title=f"Day by day: cumulative P&L on ${POSITION:,.0f}",
+                                           color_discrete_sequence=[ORANGE])).add_hline(y=0, line_color=GREY), height=300, yaxis_title="$")
+        with tab_lab:
+            if spec["type"] == "timing" and has(D["ssig"]) and has(WRET):
+                s_all = D["ssig"][D["ssig"].strategy == strat].set_index("date").value.sort_index(); legs = spec["legs"]; W = piv(WRET[WRET.window == spec["window"]], "date", "ticker", "ret")
+                if set(legs) <= set(W.columns) and len(s_all):
+                    c1, c2, c3, c4 = st.columns(4)
+                    hi = float(max(0.02, round(s_all.abs().quantile(0.9), 2)))
+                    thr = c1.slider("Only trade when the signal is stronger than", 0.0, hi, float(min(hi, spec.get("deadband", 0.0))), 0.01, key=f"thr_{k_}")
+                    sizing = c2.radio("Position size", ["Sign (+1 / -1)", "Proportional (capped at 2 sd)"], key=f"size_{k_}")
+                    cost = c3.slider("Cost per side (bp)", 0.0, 20.0, float(1e4 * meta.get("cost_per_side", 0.0005)), 0.5, key=f"cost_{k_}") / 1e4
+                    flip = c4.checkbox("Reverse the trade", value=False, key=f"flip_{k_}")
+                    unit = (W[list(legs)] * pd.Series(legs)).sum(axis=1, min_count=len(legs)); gross = sum(abs(v) for v in legs.values())
+                    d_ = pd.concat([s_all.rename("s"), unit.rename("u")], axis=1).dropna()
+                    size = np.sign(d_.s) if sizing.startswith("Sign") else (d_.s / s_all.std()).clip(-2, 2) / 2
+                    pos = size.where(d_.s.abs() > thr, 0.0) * (-1 if flip else 1)
+                    lab.update(ret=pos * d_.u - 2 * cost * gross * pos.abs(), pos=np.sign(pos), bench=(d_.u - 2 * cost * gross).rename("always hold the trade"),
+                               pos_label={1.0: "hold the trade" if not flip else "reversed (signal positive)", 0.0: "flat", -1.0: "reversed" if not flip else "hold the trade (signal negative)"})
+                    s_now = s_all.dropna()
+                    if len(s_now):
+                        now = float(s_now.iloc[-1]); lab["now_pos"] = float(np.sign(now) * (abs(now) > thr) * (-1 if flip else 1))
+                        lab["now_text"] = f"Latest signal ({s_now.index[-1]:%b %Y}): **{now:+.2f}** (trades when its size exceeds {thr:.2f})"
+            elif spec["type"] == "xs" and has(D["xs"]) and has(WRET):
+                S = piv(D["xs"][D["xs"].signal == strat], "date", "asset", "value"); R = piv(WRET[WRET.window == spec["window"]], "date", "ticker", "ret"); S = S[[c for c in S if c in R]]
+                if S.shape[1] >= 4:
+                    c1, c2, c3 = st.columns(3)
+                    mode = c1.selectbox("Construction", ["long-short", "long-only vs equal-weight universe"], key=f"mode_{k_}")
+                    frac = c2.slider("Share of assets in each leg", 0.1, 0.5, 1 / 3, 0.01, key=f"frac_{k_}")
+                    cost = c3.slider("Cost per side (bp)", 0.0, 20.0, float(1e4 * meta.get("cost_per_side", 0.0005)), 0.5, key=f"cost_{k_}") / 1e4
+                    out = {}
+                    for t in S.index.intersection(R.index):
+                        row = S.loc[t][R.loc[t].reindex(S.columns).notna()]; w = xs_weights(row, frac, spec.get("min_n", 4), mode != "long-short")
+                        if w:
+                            out[t] = sum(R.at[t, a] * x for a, x in w.items()) - 2 * cost * (1 if mode == "long-short" else 2)
+                    lab["ret"] = pd.Series(out, dtype=float)
+                    last = S.dropna(how="all").iloc[-1].dropna()
+                    if len(last) >= spec.get("min_n", 4):
+                        w = xs_weights(last, frac, spec.get("min_n", 4))
+                        lab["now_text"] = (f"Positions from the latest FSBI month ({S.dropna(how='all').index[-1]:%b %Y}): long **{', '.join(asset_name(a) for a, x in w.items() if x > 0)}**"
+                                           + ("" if mode != "long-short" else f"; short **{', '.join(asset_name(a) for a, x in w.items() if x < 0)}**"))
+            if lab["ret"] is None:
+                st.caption("This strategy is priced inside the notebook (Kalshi contracts, modelled options, multi-leg books), so these controls adjust its results directly.")
+                c1, c2, c3, c4, c5 = st.columns(5)
+                flip = c1.checkbox("Reverse the trade", value=False, key=f"gflip_{k_}"); scale = c2.slider("Position size (x)", 0.25, 3.0, 1.0, 0.25, key=f"gscale_{k_}")
+                extra = c3.slider("Extra cost per trade (bp)", 0.0, 50.0, 0.0, 1.0, key=f"gcost_{k_}"); vt = c4.slider("Volatility target (% / yr, 0 = off)", 0, 30, 0, 1, key=f"gvt_{k_}")
+                cap = c5.slider("Loss cap per trade (%, 0 = off)", 0, 20, 0, 1, key=f"gcap_{k_}")
+                src = base if len(base) else r_all
+                r = src * (-1 if flip else 1) * scale - (extra / 1e4) * (src != 0)
+                if vt:
+                    trail = src.rolling(12, min_periods=6).std().shift(1) * np.sqrt(12); r = r * (vt / 100 / trail).clip(upper=3).fillna(1.0)
+                if cap:
+                    r = r.clip(lower=-cap / 100); st.caption("The loss cap assumes a stop could have been filled at that level (an approximation).")
+                lab["ret"] = r
+            if lab["now_text"]:
+                st.markdown(lab["now_text"])
+            if lab["now_pos"] is not None and lab["pos_label"]:
+                st.markdown(f"Position implied **now** with your settings: **{lab['pos_label'].get(lab['now_pos'], lab['now_pos'])}**")
+            ret = lab["ret"].dropna(); ret = ret[(ret.index >= t0) & (ret.index <= t1)]
+            if len(ret) < 3:
+                st.warning("Too few months in the timeline for this setting.")
+            else:
+                curve = pd.DataFrame({"your version": (1 + ret).cumprod()})
+                if len(base):
+                    curve["as backtested"] = (1 + base.reindex(ret.index).fillna(0)).cumprod()
+                if lab["bench"] is not None:
+                    curve[lab["bench"].name] = (1 + lab["bench"].reindex(ret.index).fillna(0)).cumprod()
+                c1, c2 = st.columns([1.6, 1])
+                show(time_axes(px.line(curve, title="Your version vs the original", labels={"value": "growth of $1", "variable": ""},
+                                       color_discrete_sequence=[ORANGE, INK, GREY])).add_hline(y=1, line_color=GREY), c1, height=380)
+                mt = pd.DataFrame({"your version": metrics(ret), **({"as backtested": metrics(base.reindex(ret.index).fillna(0))} if len(base) else {}),
+                                   **({lab["bench"].name: metrics(lab["bench"].reindex(ret.index))} if lab["bench"] is not None else {})}).T
+                c2.dataframe(mt.round(2), **WIDE)
+                c2.metric(f"Your version on ${POSITION:,.0f} per trade", f"${POSITION * ((1 + ret).prod() - 1):+,.0f}", f"{int((ret != 0).sum())} trades", delta_color="off")
+                if lab["pos"] is not None and lab["pos_label"]:
+                    pdf = pd.DataFrame({"date": lab["pos"].index, "position": lab["pos"].map(lab["pos_label"])}).dropna(); pdf = pdf[(pdf.date >= t0) & (pdf.date <= t1)]
+                    if len(pdf):
+                        show(px.scatter(pdf, x="date", y="position", color="position", title="Position each month", color_discrete_sequence=[ORANGE, GREY, NAVY]), height=240, showlegend=False, xaxis_title="", yaxis_title="")
+        with tab_risk:
+            MS = D["mc_strat"]; ms = MS[MS.strategy == strat].sort_values("month") if has(MS) else pd.DataFrame()
+            MN = D["mc_now"]; mn = MN[MN.strategy == strat] if has(MN) else pd.DataFrame()
+            if len(mn):
+                r_ = mn.iloc[0]; cm = st.columns(5)
+                cm[0].metric("Coming month: expected", f"{100 * r_['E[r]']:+.2f}%"); cm[1].metric("Chance of profit", f"{r_['P(profit)']:.0%}")
+                cm[2].metric("VaR 5%", f"{100 * r_['VaR 5%']:.1f}%", f"${POSITION * r_['VaR 5%']:+,.0f} on ${POSITION:,.0f}", delta_color="off", help=GLOSSARY["VaR / CVaR"])
+                cm[3].metric("Expected shortfall 5%", f"{100 * r_['CVaR 5%']:.1f}%", help=GLOSSARY["VaR / CVaR"]); cm[4].metric("Verdict", r_.verdict.capitalize())
+                st.caption(f"Position from the {r_['signal month']} signal, entered {r_['entered']}: {r_['book']}.")
+            if not len(ms):
+                empty_note("No Monte Carlo history for this strategy (it needs at least 8 earlier trades), or rerun the notebook (section 5.5).")
+            else:
+                mv = ms[(ms.month >= t0) & (ms.month <= t1)]
+                m_ = NOTES.mark("How the Monte Carlo works is in the notes on the *Monte Carlo Risk* tab. The threshold and sizing here are chosen after the fact, so treat any gain as a hypothesis; "
+                                "the notebook's rule fixes the threshold at zero.")
+                fig = go.Figure()
+                fig.add_trace(go.Bar(x=mv.month, y=100 * mv.realized, name="realized trade return", marker_color=np.where(mv.realized < mv["VaR 5%"], ORANGE, "#9fb3c8")))
+                fig.add_trace(go.Scatter(x=mv.month, y=100 * mv["E[r]"], name="simulated expected return", line=dict(color=TEAL, width=2)))
+                fig.add_trace(go.Scatter(x=mv.month, y=100 * mv["VaR 5%"], name="simulated VaR 5%", line=dict(color=ORANGE, width=1.5, dash="dash")))
+                fig.add_vline(x=DESIGN_END, line_dash="dot", line_color=MUTED)
+                show(time_axes(fig), height=380, yaxis_title="return per trade (%)", title=f"Each month: what the simulation expected, the risk it saw, and what happened (orange bars broke the VaR){m_}")
+                c1, c2, c3 = st.columns(3)
+                thr = c1.slider("Deploy only if expected return exceeds (bp)", -50, 100, 0, 5, key=f"mc_thr_{k_}")
+                sized = c2.checkbox("Size by simulated tail risk", value=False, key=f"mc_sized_{k_}")
+                ov = mc_overlay(mv, thr / 1e4, sized); base_ = mv.set_index("month").realized
+                tab_ = pd.DataFrame({"every month": metrics(base_), "with the rule": metrics(ov)}).T[["months", "Sharpe", "win rate", "ROI %", "max drawdown %"]]
+                c3.metric("Months deployed", f"{int((mv['E[r]'] > thr / 1e4).sum())} of {len(mv)}")
+                st.dataframe(tab_.round(2), **WIDE)
+                st.caption(f"VaR breaches: {int((mv.realized < mv['VaR 5%']).sum())} of {len(mv)} months ({(mv.realized < mv['VaR 5%']).mean():.0%}; a calibrated model gives about 5%).")
+        NOTES.render()
+    with tab_cmb:
         P = D["port"]
+        st.subheader("Combined Portfolios")
         if has(P):
-            with st.expander("Combined portfolios and how strategies move together"):
-                pp = P[(P.date >= t0) & (P.date <= t1)].set_index("date").dropna(how="all")
-                if len(pp):
-                    c1, c2 = st.columns([1.4, 1])
-                    show(time_axes(px.line((1 + pp.fillna(0)).cumprod(), labels={"value": "growth of $1", "variable": ""}, title="Combined portfolios (weights set in advance)")).add_hline(y=1, line_color=GREY), c1, height=340)
-                    c2.dataframe(pd.DataFrame({c: metrics(pp[c]) for c in pp}).T.round(2), **WIDE)
-                    c2.caption("The family-balanced portfolio is the single pre-specified test of whether FSBI, used every way here, makes money.")
-                Rm = piv(T[(T.date >= t0) & (T.date <= t1)], "date", "strategy", "ret")
-                if Rm.shape[1] > 2 and len(Rm) > 8:
-                    C = Rm.corr(min_periods=8); ids = {}
-                    for n in C.index:
-                        lab_ = n.split(".")[0] if "." in n[:4] else n[:22]
-                        while lab_ in ids.values():
-                            lab_ += "'"
-                        ids[n] = lab_
-                    show(px.imshow(C.rename(index=ids, columns=ids), color_continuous_scale="RdBu", zmin=-1, zmax=1, aspect="auto"), height=520, title="How strategies move together (correlation of monthly returns)")
-                if has(D["port_live"]):
-                    st.markdown("**Portfolios in the live period** (weights refit walk-forward; never used to choose anything)")
-                    st.dataframe(D["port_live"].round(2), hide_index=True, **WIDE)
-    if has(D["rev"]):
-        with st.expander("Inverse strategies: what if the losing rules were run in reverse?"):
+            pp = P[(P.date >= t0) & (P.date <= t1)].set_index("date").dropna(how="all")
+            if len(pp):
+                m_p = NOTES.mark("Each combined portfolio sets its weights from information available before the month it trades (walk-forward), so the curves are not fitted to their own results. "
+                                 "The family-balanced portfolio is the single pre-specified test of whether FSBI, used every way here, makes money. Hierarchical risk parity follows "
+                                 "López de Prado, M. (2016), Building diversified portfolios that outperform out of sample, *Journal of Portfolio Management* 42(4).")
+                c1, c2 = st.columns([1.4, 1])
+                show(time_axes(px.line((1 + pp.fillna(0)).cumprod(), labels={"value": "growth of $1", "variable": ""}, title=f"Combined portfolios (weights set in advance){m_p}")).add_hline(y=1, line_color=GREY), c1, height=360)
+                NOTES.label("Portfolio statistics, timeline shown", where=c2, mark=m_p)
+                c2.dataframe(pd.DataFrame({c: metrics(pp[c]) for c in pp}).T.round(2), **WIDE)
+            if has(D["port_live"]):
+                NOTES.label("Portfolios in the live period", f"Since {DESIGN_END:%b %Y}: weights refit walk-forward and never used to choose anything.")
+                st.dataframe(D["port_live"].round(2), hide_index=True, **WIDE)
+        else:
+            empty_note("No combined portfolios in this export.")
+        Rm = piv(T[(T.date >= t0) & (T.date <= t1)], "date", "strategy", "ret")
+        if Rm.shape[1] > 2 and len(Rm) > 8:
+            st.subheader("How Strategies Move Together")
+            C = Rm.corr(min_periods=8); ids = {}
+            for n in C.index:
+                lab_ = n.split(".")[0] if "." in n[:4] else n[:22]
+                while lab_ in ids.values():
+                    lab_ += "'"
+                ids[n] = lab_
+            show(px.imshow(C.rename(index=ids, columns=ids), color_continuous_scale="RdBu", zmin=-1, zmax=1, aspect="auto"), height=560, title="Correlation of monthly returns (strategy IDs)")
+        st.subheader("Inverse Strategies")
+        if has(D["rev"]):
             rv = D["rev"].copy(); cols_ = [c for c in ["strategy", "Sharpe", "reversed Sharpe", "reversed bootstrap p", "reversed Holm p", "reversed Sharpe (live)", "months (live)", "diagnosis"] if c in rv]
+            NOTES.label("What if the losing rules were run in reverse?", f"{len(rv)} strategies had a negative design-period Sharpe. Flipping a losing rule after seeing its results is itself a "
+                        "selection step, so a reversed rule counts only if it is registered before new data arrive; the live column is the honest check.")
             st.dataframe(rv.sort_values("Sharpe")[cols_].round(2), hide_index=True, **WIDE, column_config={"strategy": st.column_config.TextColumn("Strategy", width="large"),
                          "Sharpe": st.column_config.NumberColumn("Sharpe (design)", format="%.2f"), "diagnosis": st.column_config.TextColumn("Diagnosis", width="large")})
-            st.caption(f"{len(rv)} strategies had a negative design-period Sharpe. Flipping a losing rule after seeing its results is itself a selection step, so a reversed rule "
-                       "counts only if it is registered before new data arrive; the live column is the honest check.")
-    if has(D["mc_strat"]):
-        with st.expander("Monte Carlo: next month's risk for every strategy, and when to deploy"):
-            MS = D["mc_strat"]; MN = D["mc_now"]
+        else:
+            empty_note("No inverse-strategy table in this export.")
+        NOTES.render()
+    with tab_mc:
+        MS = D["mc_strat"]; MN = D["mc_now"]
+        if not has(MS):
+            empty_note("No Monte Carlo results in this export (notebook section 5.5).")
+        else:
+            m_mc = NOTES.mark("Each month's trade is simulated before entry: the strategy's legs are resampled in blocks from their own past daily moves, rescaled to the volatility at entry "
+                              "(filtered historical simulation; Barone-Adesi, G., Giannopoulos, K. & Vosper, L. (1999), VaR without correlations for portfolios of derivative securities, "
+                              "*Journal of Futures Markets* 19(5)), compounded to the exit date and centred on the strategy's own past net return, shrunk toward 'no edge, pay costs'. The result is "
+                              "a distribution for the coming month: expected return, chance of profit, VaR and expected shortfall. Notebook section 5.5.")
             if has(MN):
-                st.markdown(f"**Deploy now:** {int((MN.verdict == 'deploy').sum())} of {len(MN)} open positions have a positive simulated expected return over their coming month.")
+                st.subheader("Deploy Now")
+                st.markdown(f"{int((MN.verdict == 'deploy').sum())} of {len(MN)} open positions have a positive simulated expected return over their coming month.")
                 mn = MN.sort_values("reward / tail risk", ascending=False).copy()
                 for c in ("E[r]", "VaR 5%", "CVaR 5%"):
                     mn[c] = 100 * mn[c]
+                NOTES.label("Open positions, simulated over their coming month", where=st, mark=m_mc)
                 st.dataframe(mn, hide_index=True, **WIDE, column_config={"strategy": st.column_config.TextColumn("Strategy", width="large"),
                              "E[r]": st.column_config.NumberColumn("Expected (%)", format="%+.2f"), "P(profit)": st.column_config.NumberColumn("Chance of profit", format="%.2f"),
                              "VaR 5%": st.column_config.NumberColumn("VaR 5% (%)", format="%.2f"), "CVaR 5%": st.column_config.NumberColumn("CVaR 5% (%)", format="%.2f"),
                              "reward / tail risk": st.column_config.NumberColumn("Reward / tail risk", format="%.2f")})
+            st.subheader("Calibration and the Deployment Rule")
             c1, c2 = st.columns(2)
             cal = MS.groupby(["period", "engine"]).apply(lambda g: pd.Series({"strategy-months": len(g), "breach rate (target 5%)": float((g.realized < g["VaR 5%"]).mean()),
                   "Kupiec p": kupiec_p(int((g.realized < g["VaR 5%"]).sum()), len(g)), "mean PIT (target 0.5)": g.pit.mean()}), include_groups=False).reset_index()
-            c1.markdown("**Is the risk estimate right?** Realized losses should break the 5% VaR about 5% of the time.")
+            NOTES.label("Is the risk estimate right?", "Realized losses should break the 5% VaR about 5% of the time; the Kupiec p-value tests that rate (Kupiec, P. H. (1995), Techniques for "
+                        "verifying the accuracy of risk measurement models, *Journal of Derivatives* 3(2)). The PIT is where each realized return fell within its simulated distribution; "
+                        "a calibrated model averages 0.5 (Diebold, F. X., Gunther, T. A. & Tay, A. S. (1998), Evaluating density forecasts, *International Economic Review* 39(4)).", where=c1)
             c1.dataframe(cal.round(3), hide_index=True, **WIDE)
             thr = c2.slider("Deploy only if expected return exceeds (bp)", -50, 100, 0, 5, key="p3_mc_thr")
             sized = c2.checkbox("Also size by simulated tail risk (risk budgeting)", value=False, key="p3_mc_sized")
@@ -694,248 +1013,35 @@ elif page.startswith("3"):
                     rows_.append({"period": per_, "change": sh_(b_) - sh_(a_)})
             if rows_:
                 ch = pd.DataFrame(rows_).dropna().groupby("period").change.agg(strategies="size", improved=lambda x: int((x > 0).sum()), median_change="median").reset_index()
-                c2.markdown("**Does the rule raise Sharpe?** Strategies whose trade-level Sharpe improves against running every month:")
+                ch = ch.rename(columns={"improved": "Sharpe improved", "median_change": "median change in Sharpe"})
+                NOTES.label("Does the rule raise Sharpe?", "Strategies whose trade-level Sharpe improves when they trade only months the simulation expects to be profitable (above the threshold), "
+                            "against trading every month. A threshold other than zero is chosen after the fact.", where=c2)
                 c2.dataframe(ch.round(3), hide_index=True, **WIDE)
-            how_to_read("Each month's trade is simulated before entry: the strategy's legs are resampled from their own past daily moves, rescaled to the volatility at entry (filtered "
-                        "historical simulation), compounded to the exit date and centred on the strategy's own past net return, shrunk toward 'no edge, pay costs'. The result is a "
-                        "distribution for the coming month: expected return, chance of profit, VaR and expected shortfall. The calibration table checks the risk part; the slider tests "
-                        "the deployment rule at any threshold. Notebook section 5.5.")
-    st.divider()
-    if has(D["fi_grid"]):
-        with st.expander("Fixed income prototype grid (notebook 5.L)"):
-            fg = D["fi_grid"]; gp = fg.pivot_table(index="pair", columns="signal type", values="Sharpe", aggfunc="first")
-            c1, c2 = st.columns([1, 1.2])
-            show(px.imshow(gp, color_continuous_scale="RdBu_r", zmin=-2, zmax=2, aspect="auto", text_auto=".2f", labels={"x": "", "y": "", "color": "Sharpe"}), c1, height=160 + 24 * len(gp), title="Annualised Sharpe by pair and signal type (gross, design period)")
-            c2.dataframe(fg.sort_values("Sharpe", ascending=False).round(3), hide_index=True, **WIDE)
-            c2.caption(f"{len(fg)} backtests; {int((fg.p < 0.10).sum())} at raw p < 0.10, {int((fg['Holm p'] < 0.10).sum())} after the Holm adjustment. Pairs are not duration-matched; the registered family L strategies are.")
-    st.subheader("Strategy detail")
-    c1, c2 = st.columns([1, 2.2])
-    fams = sorted(T.family.unique())
-    if st.session_state.get("p3_family") not in fams:
-        st.session_state.pop("p3_family", None)
-    fam = c1.selectbox("Family", fams, key="p3_family", **({} if "p3_family" in st.session_state else {"index": fams.index("C. Sector rotation") if "C. Sector rotation" in fams else 0}))
-    pool = T[T.family == fam]; rk = pool.groupby("strategy").ret.apply(lambda r: r.mean() / r.std() * np.sqrt(12) if r.std() > 0 else -9).sort_values(ascending=False)
-    if st.session_state.get("p3_strategy") not in list(rk.index):
-        st.session_state.pop("p3_strategy", None)
-    strat = c2.selectbox("Strategy (best first)", list(rk.index), format_func=lambda n: f"{n}   (Sharpe {rk[n]:.2f})", key="p3_strategy")
-    S0 = pool[pool.strategy == strat].set_index("date").sort_index(); r_all = S0.ret; r_win = r_all[(r_all.index >= t0) & (r_all.index <= t1 + pd.offsets.MonthEnd(1))]
-    spec = SPECS.get(strat, {"type": "fixed"}); k_ = kid(strat)
-    instr = (", ".join(f"{'long' if w > 0 else 'short'} {asset_name(a)}" for a, w in spec.get("legs", {}).items()) if spec.get("legs")
-             else ("rank the assets, long the top group and short the bottom group" if spec["type"] == "xs" else "see the notebook"))
-    m = metrics(r_win)
-    with st.container(border=True):
-        st.markdown(f"#### {strat}")
-        st.markdown(meta.get("family_about", {}).get(fam, ""))
-        st.markdown(f"**Trade:** {instr} when the signal is positive (reversed when negative) · **Held:** {spec.get('window', 'see the notebook')} · **Months shown:** {len(r_win)} of {len(r_all)}")
-        mc = st.columns(6)
-        for c, (k, v, hlp) in zip(mc, [("Sharpe", fnum(m.get("Sharpe")), GLOSSARY["Sharpe ratio"]), ("Return / yr", fnum(m.get("ann. return %"), "{:+.1f}%"), None),
-                                       ("Win rate", fnum(m.get("win rate"), "{:.0%}"), None), ("Total return", fnum(m.get("ROI %"), "{:+.1f}%"), None),
-                                       ("Volatility / yr", fnum(m.get("ann. vol %"), "{:.1f}%"), None), ("Max drawdown", fnum(m.get("max drawdown %"), "{:.1f}%"), GLOSSARY["Drawdown"])]):
-            c.metric(k, v, help=hlp)
-        if len(LBD) and (LBD.strategy == strat).any():
-            lr = LBD[LBD.strategy == strat].iloc[0]; rank_ = int((LBD.Sharpe > lr.Sharpe).sum()) + 1
-            plain = {"Significant": "its result is unlikely to be luck even after allowing for every strategy tried.",
-                     "Promising": "its result looks real on its own, but not after allowing for every strategy tried.",
-                     "Inconclusive": "it made money, but no more than luck would explain.", "Negative": "it lost money in the design period."}[lr.Verdict]
-            live = f" Since {DESIGN_END:%b %Y} (live) its Sharpe is {lr['Sharpe (holdout)']:.2f}." if "Sharpe (holdout)" in lr and pd.notna(lr["Sharpe (holdout)"]) else ""
-            st.info(f"**{lr.Verdict}** · rank {rank_} of {len(LBD)} by Sharpe ({lr.Sharpe:.2f}, {int(lr.trades)} trades, adjusted p = {lr['Holm p']:.3f}): {plain}{live}")
-    tab_bt, tab_lab, tab_risk = st.tabs(["Backtest", "Sensitivity", "Next-month risk (Monte Carlo)"])
-    lab = {"ret": None, "pos": None, "now_pos": None, "now_text": None, "bench": None, "pos_label": None}
-    base = TR[TR.strategy == strat].set_index("date").ret.sort_index() if has(TR) else pd.Series(dtype=float)
-    with tab_bt:
-        if lab["now_text"]:
-            st.markdown(lab["now_text"])
-        if lab["now_pos"] is not None and lab["pos_label"]:
-            st.markdown(f"Position implied **now** with your settings: **{lab['pos_label'].get(lab['now_pos'], lab['now_pos'])}**")
-        compare = st.multiselect("Compare with other strategies", [s for s in T.strategy.unique() if s != strat], key=f"cmp_{k_}")
-        cmp = T[T.strategy.isin([strat] + compare) & (T.date >= t0) & (T.date <= t1 + pd.offsets.MonthEnd(1))].sort_values("date")
-        if len(cmp):
-            cmp = cmp.assign(growth=cmp.groupby("strategy").ret.transform(lambda r: (1 + r).cumprod()))
-            start_ = cmp.groupby("strategy", as_index=False).date.min().assign(date=lambda x: x.date - pd.offsets.MonthBegin(1), ret=0.0, growth=1.0)
-            cmp = pd.concat([start_, cmp], ignore_index=True).sort_values(["strategy", "date"]); c1, c2 = st.columns(2)   # every curve starts at $1
-            show(shade_live(time_axes(px.line(cmp, x="date", y="growth", color="strategy", title="Growth of $1, net of costs")).add_hline(y=1, line_color=GREY), cmp.date.max()), c1, height=380, yaxis_title="")
-            dd = cmp.assign(drawdown=cmp.groupby("strategy").growth.transform(lambda c: 100 * (c / c.cummax() - 1)))
-            show(time_axes(px.area(dd, x="date", y="drawdown", color="strategy", title="Drawdown from the previous peak (%)")).update_traces(stackgroup=None, fill="tozeroy"), c2, height=380, yaxis_title="%")
-            if len(r_win):
-                show(time_axes(px.bar(x=r_win.index, y=r_win.values * 100, color=np.where(r_win.values > 0, "gain", "loss"), color_discrete_map={"gain": TEAL, "loss": RED}, labels={"y": "%"},
-                                      title="Result each month (%)")), height=300, showlegend=False)
-        else:
-            empty_note()
-        DDy = D["daily"]
-        if has(DDy) and (DDy.strategy == strat).any():
-            dd_ = DDy[(DDy.strategy == strat) & (DDy.date >= t0) & (DDy.date <= t1 + pd.offsets.MonthEnd(1))].sort_values("date")
-            if len(dd_) > 3:
-                show(time_axes(px.line(dd_.assign(pnl=((1 + dd_.ret).cumprod() - 1) * POSITION), x="date", y="pnl", title=f"Day by day: cumulative P&L on ${POSITION:,.0f}",
-                                       color_discrete_sequence=[ORANGE])).add_hline(y=0, line_color=GREY), height=300, yaxis_title="$")
-    with tab_lab:
-        if spec["type"] == "timing" and has(D["ssig"]) and has(WRET):
-            s_all = D["ssig"][D["ssig"].strategy == strat].set_index("date").value.sort_index(); legs = spec["legs"]; W = piv(WRET[WRET.window == spec["window"]], "date", "ticker", "ret")
-            if set(legs) <= set(W.columns) and len(s_all):
-                c1, c2, c3, c4 = st.columns(4)
-                hi = float(max(0.02, round(s_all.abs().quantile(0.9), 2)))
-                thr = c1.slider("Only trade when the signal is stronger than", 0.0, hi, float(min(hi, spec.get("deadband", 0.0))), 0.01, key=f"thr_{k_}")
-                sizing = c2.radio("Position size", ["Sign (+1 / -1)", "Proportional (capped at 2 sd)"], key=f"size_{k_}")
-                cost = c3.slider("Cost per side (bp)", 0.0, 20.0, float(1e4 * meta.get("cost_per_side", 0.0005)), 0.5, key=f"cost_{k_}") / 1e4
-                flip = c4.checkbox("Reverse the trade", value=False, key=f"flip_{k_}")
-                unit = (W[list(legs)] * pd.Series(legs)).sum(axis=1, min_count=len(legs)); gross = sum(abs(v) for v in legs.values())
-                d_ = pd.concat([s_all.rename("s"), unit.rename("u")], axis=1).dropna()
-                size = np.sign(d_.s) if sizing.startswith("Sign") else (d_.s / s_all.std()).clip(-2, 2) / 2
-                pos = size.where(d_.s.abs() > thr, 0.0) * (-1 if flip else 1)
-                lab.update(ret=pos * d_.u - 2 * cost * gross * pos.abs(), pos=np.sign(pos), bench=(d_.u - 2 * cost * gross).rename("always hold the trade"),
-                           pos_label={1.0: "hold the trade" if not flip else "reversed (signal positive)", 0.0: "flat", -1.0: "reversed" if not flip else "hold the trade (signal negative)"})
-                s_now = s_all.dropna()
-                if len(s_now):
-                    now = float(s_now.iloc[-1]); lab["now_pos"] = float(np.sign(now) * (abs(now) > thr) * (-1 if flip else 1))
-                    lab["now_text"] = f"Latest signal ({s_now.index[-1]:%b %Y}): **{now:+.2f}** (trades when its size exceeds {thr:.2f})"
-        elif spec["type"] == "xs" and has(D["xs"]) and has(WRET):
-            S = piv(D["xs"][D["xs"].signal == strat], "date", "asset", "value"); R = piv(WRET[WRET.window == spec["window"]], "date", "ticker", "ret"); S = S[[c for c in S if c in R]]
-            if S.shape[1] >= 4:
-                c1, c2, c3 = st.columns(3)
-                mode = c1.selectbox("Construction", ["long-short", "long-only vs equal-weight universe"], key=f"mode_{k_}")
-                frac = c2.slider("Share of assets in each leg", 0.1, 0.5, 1 / 3, 0.01, key=f"frac_{k_}")
-                cost = c3.slider("Cost per side (bp)", 0.0, 20.0, float(1e4 * meta.get("cost_per_side", 0.0005)), 0.5, key=f"cost_{k_}") / 1e4
-                out = {}
-                for t in S.index.intersection(R.index):
-                    row = S.loc[t][R.loc[t].reindex(S.columns).notna()]; w = xs_weights(row, frac, spec.get("min_n", 4), mode != "long-short")
-                    if w:
-                        out[t] = sum(R.at[t, a] * x for a, x in w.items()) - 2 * cost * (1 if mode == "long-short" else 2)
-                lab["ret"] = pd.Series(out, dtype=float)
-                last = S.dropna(how="all").iloc[-1].dropna()
-                if len(last) >= spec.get("min_n", 4):
-                    w = xs_weights(last, frac, spec.get("min_n", 4))
-                    lab["now_text"] = (f"Positions from the latest FSBI month ({S.dropna(how='all').index[-1]:%b %Y}): long **{', '.join(asset_name(a) for a, x in w.items() if x > 0)}**"
-                                       + ("" if mode != "long-short" else f"; short **{', '.join(asset_name(a) for a, x in w.items() if x < 0)}**"))
-        if lab["ret"] is None:
-            st.caption("This strategy is priced inside the notebook (Kalshi contracts, modelled options, multi-leg books), so these controls adjust its results directly.")
-            c1, c2, c3, c4, c5 = st.columns(5)
-            flip = c1.checkbox("Reverse the trade", value=False, key=f"gflip_{k_}"); scale = c2.slider("Position size (x)", 0.25, 3.0, 1.0, 0.25, key=f"gscale_{k_}")
-            extra = c3.slider("Extra cost per trade (bp)", 0.0, 50.0, 0.0, 1.0, key=f"gcost_{k_}"); vt = c4.slider("Volatility target (% / yr, 0 = off)", 0, 30, 0, 1, key=f"gvt_{k_}")
-            cap = c5.slider("Loss cap per trade (%, 0 = off)", 0, 20, 0, 1, key=f"gcap_{k_}")
-            src = base if len(base) else r_all
-            r = src * (-1 if flip else 1) * scale - (extra / 1e4) * (src != 0)
-            if vt:
-                trail = src.rolling(12, min_periods=6).std().shift(1) * np.sqrt(12); r = r * (vt / 100 / trail).clip(upper=3).fillna(1.0)
-            if cap:
-                r = r.clip(lower=-cap / 100); st.caption("The loss cap assumes a stop could have been filled at that level (an approximation).")
-            lab["ret"] = r
-        ret = lab["ret"].dropna(); ret = ret[(ret.index >= t0) & (ret.index <= t1)]
-        if len(ret) < 3:
-            st.warning("Too few months in the timeline for this setting.")
-        else:
-            curve = pd.DataFrame({"your version": (1 + ret).cumprod()})
-            if len(base):
-                curve["as backtested"] = (1 + base.reindex(ret.index).fillna(0)).cumprod()
-            if lab["bench"] is not None:
-                curve[lab["bench"].name] = (1 + lab["bench"].reindex(ret.index).fillna(0)).cumprod()
-            c1, c2 = st.columns([1.6, 1])
-            show(time_axes(px.line(curve, title="Your version vs the original", labels={"value": "growth of $1", "variable": ""},
-                                   color_discrete_sequence=[ORANGE, INK, GREY])).add_hline(y=1, line_color=GREY), c1, height=380)
-            mt = pd.DataFrame({"your version": metrics(ret), **({"as backtested": metrics(base.reindex(ret.index).fillna(0))} if len(base) else {}),
-                               **({lab["bench"].name: metrics(lab["bench"].reindex(ret.index))} if lab["bench"] is not None else {})}).T
-            c2.dataframe(mt.round(2), **WIDE)
-            c2.metric(f"Your version on ${POSITION:,.0f} per trade", f"${POSITION * ((1 + ret).prod() - 1):+,.0f}", f"{int((ret != 0).sum())} trades", delta_color="off")
-            if lab["pos"] is not None and lab["pos_label"]:
-                pdf = pd.DataFrame({"date": lab["pos"].index, "position": lab["pos"].map(lab["pos_label"])}).dropna(); pdf = pdf[(pdf.date >= t0) & (pdf.date <= t1)]
-                if len(pdf):
-                    show(px.scatter(pdf, x="date", y="position", color="position", title="Position each month", color_discrete_sequence=[ORANGE, GREY, NAVY]), height=240, showlegend=False, xaxis_title="", yaxis_title="")
-    with tab_risk:
-        MS = D["mc_strat"]; ms = MS[MS.strategy == strat].sort_values("month") if has(MS) else pd.DataFrame()
-        MN = D["mc_now"]; mn = MN[MN.strategy == strat] if has(MN) else pd.DataFrame()
-        if len(mn):
-            r_ = mn.iloc[0]; cm = st.columns(5)
-            cm[0].metric("Coming month: expected", f"{100 * r_['E[r]']:+.2f}%"); cm[1].metric("Chance of profit", f"{r_['P(profit)']:.0%}")
-            cm[2].metric("VaR 5%", f"{100 * r_['VaR 5%']:.1f}%", f"${POSITION * r_['VaR 5%']:+,.0f} on ${POSITION:,.0f}", delta_color="off", help=GLOSSARY["VaR / CVaR"])
-            cm[3].metric("Expected shortfall 5%", f"{100 * r_['CVaR 5%']:.1f}%", help=GLOSSARY["VaR / CVaR"]); cm[4].metric("Verdict", r_.verdict.capitalize())
-            st.caption(f"Position from the {r_['signal month']} signal, entered {r_['entered']}: {r_['book']}.")
-        if not len(ms):
-            empty_note("No Monte Carlo history for this strategy (it needs at least 8 earlier trades), or rerun the notebook (section 5.5).")
-        else:
-            mv = ms[(ms.month >= t0) & (ms.month <= t1)]
-            fig = go.Figure()
-            fig.add_trace(go.Bar(x=mv.month, y=100 * mv.realized, name="realized trade return", marker_color=np.where(mv.realized < mv["VaR 5%"], ORANGE, "#9fb3c8")))
-            fig.add_trace(go.Scatter(x=mv.month, y=100 * mv["E[r]"], name="simulated expected return", line=dict(color=TEAL, width=2)))
-            fig.add_trace(go.Scatter(x=mv.month, y=100 * mv["VaR 5%"], name="simulated VaR 5%", line=dict(color=ORANGE, width=1.5, dash="dash")))
-            fig.add_vline(x=DESIGN_END, line_dash="dot", line_color=MUTED)
-            show(time_axes(fig), height=380, yaxis_title="return per trade (%)", title="Each month: what the simulation expected, the risk it saw, and what happened (orange bars broke the VaR)")
-            c1, c2, c3 = st.columns(3)
-            thr = c1.slider("Deploy only if expected return exceeds (bp)", -50, 100, 0, 5, key=f"mc_thr_{k_}")
-            sized = c2.checkbox("Size by simulated tail risk", value=False, key=f"mc_sized_{k_}")
-            ov = mc_overlay(mv, thr / 1e4, sized); base_ = mv.set_index("month").realized
-            tab_ = pd.DataFrame({"every month": metrics(base_), "with the rule": metrics(ov)}).T[["months", "Sharpe", "win rate", "ROI %", "max drawdown %"]]
-            c3.metric("Months deployed", f"{int((mv['E[r]'] > thr / 1e4).sum())} of {len(mv)}")
-            st.dataframe(tab_.round(2), **WIDE)
-            st.caption(f"VaR breaches: {int((mv.realized < mv['VaR 5%']).sum())} of {len(mv)} months ({(mv.realized < mv['VaR 5%']).mean():.0%}; a calibrated model gives about 5%). "
-                       "The threshold and sizing are chosen here after the fact, so treat any gain as a hypothesis; the notebook's rule fixes the threshold at zero.")
+            mvall = MS[(MS.month >= t0) & (MS.month <= t1)]
+            if len(mvall):
+                st.subheader("Simulated vs Realized, Every Strategy-Month")
+                fig = px.scatter(mvall.assign(**{"expected (%)": 100 * mvall["E[r]"], "realized (%)": 100 * mvall.realized}), x="expected (%)", y="realized (%)", color="period",
+                                 hover_data={"strategy": True}, opacity=0.55, color_discrete_map={"design": NAVY, "live": ORANGE},
+                                 title=f"Expected return before entry vs the trade's realized return{m_mc}")
+                fig.add_hline(y=0, line_color=GREY); fig.add_vline(x=0, line_color=GREY)
+                show(fig, height=420)
+        NOTES.render()
 
-# ================================================================== 4. economic signals
-elif page.startswith("4"):
-    header("Economic signals", "FSBI as an early read on official activity (national series, retail sales by store type, states), CPI components and regions, and small-cap stocks.")
-    def ratio_chart(tab, title, where=st):
-        t_ = tab.dropna(subset=["ratio"]).sort_values("ratio", ascending=False)
-        if len(t_):
-            col = np.where((t_.ratio < 1) & (t_["CW p"] < 0.10), "more accurate (significant)", np.where(t_.ratio < 1, "more accurate", "no improvement"))
-            show(px.bar(t_, x="ratio", y="target", orientation="h", color=col, color_discrete_map={"more accurate (significant)": GREEN, "more accurate": "#9fd8c5", "no improvement": GREY},
-                        title=title, labels={"ratio": "error with FSBI ÷ error without", "target": ""}).add_vline(x=1, line_dash="dash", line_color=INK), where, height=140 + 30 * len(t_))
-    N, S, P, MP, IC = D["econ_nat"], D["econ_sec"], D["econ_state"], D["econ_map"], D["sc_ic"]
-    tabs = st.tabs(["Retail sales by store type", "Nowcasting activity", "States", "CPI components and regions", "Small-cap stocks"])
-    with tabs[0]:
-        if has(S):
-            c1, c2 = st.columns([1.2, 1]); ratio_chart(S, "FSBI sub-sector sales as a nowcast of the Census series for the same store type", c1)
-            c2.dataframe(S.round(3), hide_index=True, **WIDE)
-        else:
-            empty_note("No store-type tests in this export.")
-    with tabs[1]:
-        if has(N):
-            c1, c2 = st.columns([1.2, 1]); ratio_chart(N, "Does adding FSBI make the forecast more accurate?", c1)
-            c2.dataframe(N.round(3), hide_index=True, **WIDE)
-            how_to_read("Each row compares a public forecast (the series' own past) with the same forecast plus FSBI, month by month out of sample. A bar left of the dashed line means FSBI made it more accurate; "
-                        "dark green means the gain passes the Clark-West test. *Nowcast* rows forecast a month whose official number comes out after FSBI; *lead* rows forecast the following month.")
-        else:
-            empty_note("No national activity tests in this export.")
-    with tabs[2]:
-        if has(P):
-            c1, c2 = st.columns([1, 1.2])
-            c1.dataframe(P.round(3), hide_index=True, **WIDE)
-            c1.caption("'Relative to the national average' asks whether a state's FSBI explains how that state differs from the nation: local information no national series carries.")
-            if has(MP) and MP["corr"].notna().any():
-                show(px.choropleth(MP.dropna(), locations="state", locationmode="USA-states", color="corr", scope="usa", color_continuous_scale="RdBu", range_color=(-0.6, 0.6),
-                                   title="How closely each state's FSBI tracks its economy (correlation)"), c2, height=400)
-        else:
-            empty_note("No state tests in this export.")
-    with tabs[3]:
-        for title, key in (("CPI components from matched FSBI sub-sector tickets", "comp"), ("Regional CPI from regional FSBI", "regtest")):
-            if has(D[key]):
-                st.markdown(f"**{title}**"); t_ = D[key].rename(columns={D[key].columns[0]: "target"})
-                c1, c2 = st.columns([1.2, 1]); ratio_chart(t_, "Error with FSBI ÷ error without", c1); c2.dataframe(t_.round(3), hide_index=True, **WIDE)
-    with tabs[4]:
-        if has(IC):
-            ic = IC.copy(); ic["label"] = ic["returns"].str.replace(" sector funds", "").str.replace("small-minus-large spreads", "small minus large")
-            fig = px.bar(ic, x="horizon", y="mean IC", color="label", barmode="group", text=ic["t-stat (Newey-West)"].map(lambda v: f"t={v:.1f}"),
-                         color_discrete_map={"small-cap": ORANGE, "large-cap": NAVY, "small minus large": TEAL}, title="Does FSBI's sector signal predict the next months' sector returns?")
-            fig.add_hline(y=0, line_color=INK, line_width=1)
-            c1, c2 = st.columns([1.4, 1])
-            show(fig, c1, height=380, yaxis_title="average rank correlation (IC)", xaxis_title="")
-            c2.dataframe(IC.round(3), hide_index=True, **WIDE)
-            how_to_read("FSBI classifies small businesses by industry. Each month the seven FSBI sector signals are compared with the next months' returns of the matching **small-cap** sector funds, the **large-cap** "
-                        "funds for the same sectors, and the **small-minus-large** spread. A positive IC means sectors where small businesses did better went on to outperform. "
-                        "If FSBI's information reaches small firms' prices later, the small-cap and spread bars should be higher than the large-cap ones. |t| above 2 is the usual bar for a reliable effect. "
-                        "The strategies built on this are family K on the Trading strategies page.")
-        else:
-            empty_note("No small-cap tests in this export (notebook section 5.K).")
-
-# ================================================================== 5. signal lab
-elif page.startswith("5"):
-    header("Signal lab", "Ad hoc tests: any FSBI signal against any instrument, the CPI-release trade, and sector rotations by month.")
+# ================================================================== 4. signal lab
+elif page == "4. Signal Lab":
+    header("Signal Lab", "Ad hoc tests of FSBI signals: timing a single asset, ranking sectors, and trading the inflation release.")
     SIG, WRET, XS = D["sig"], D["wret"], D["xs"]
-    with st.expander("Trading assumptions", expanded=False):
-        c1, c2 = st.columns(2)
+    st.markdown("#### Trading Assumptions")
+    with st.container(border=True):
+        c1, c2 = st.columns([1, 2])
         COST = c1.number_input("Trading cost per side (bp)", value=float(1e4 * meta.get("cost_per_side", 0.0005)), step=1.0, min_value=0.0, key="cost_bp") / 1e4
-        THRESH = c2.slider("Release trades: minimum predicted surprise (pp)", 0.0, 0.30, float(meta.get("deadband", 0.01)), 0.01, key="thresh")
+        c2.caption(f"Applied to every test on this page. P&L is shown on the sidebar's position size (${POSITION:,.0f}). Results here are exploratory: each combination tried is a further "
+                   "test and is not adjusted for multiple comparisons.")
     if SIG.empty or WRET.empty:
         empty_note("No signals or returns in this export."); st.stop()
-    st.caption("Results here are exploratory: each combination tried is a further test and is not adjusted for multiple comparisons.")
-    tab_lab, tab_rel, tab_xs = st.tabs(["Signal vs asset", "CPI release trade", "Sector rotation explorer"])
+    tab_lab, tab_xs, tab_rel = st.tabs(["Timing: Signal vs. Asset", "Cross-Section: Sector Rotation", "Event: Inflation Release Trade"])
     with tab_lab:
+        st.caption("One FSBI signal decides whether to hold an asset (or a long-short pair) over a holding period: the template for the timing strategies (for example families E and I).")
         sig_names = [c for c in SIG.columns if c != "date"]; tickers = sorted(WRET.ticker.unique())
         c1, c2, c3, c4 = st.columns([2.2, 1.6, 1, 1])
         s_name = c1.selectbox("Signal", sig_names, key="lab_signal"); window = c2.selectbox("Holding period", list(WRET.window.unique()), key="lab_window")
@@ -962,36 +1068,10 @@ elif page.startswith("5"):
             fig.add_scatter(x=xs_, y=b[0] * xs_ + b[1], mode="lines", line=dict(color=ORANGE, dash="dash"))
             show(fig, c2, height=360, title="Signal vs the return that followed", xaxis_title=s_name, yaxis_title="return over the holding period (%)", showlegend=False)
             q = pd.qcut(d.signal, 3, labels=["weak signal", "middle", "strong signal"], duplicates="drop")
+            st.markdown("**Return by signal strength**")
             st.dataframe((100 * d.unit).groupby(q, observed=True).agg(["count", "mean", "median", "std"]).round(2).rename(columns={"count": "months", "mean": "average return (%)", "median": "median (%)", "std": "spread (sd, %)"}), **WIDE)
-    with tab_rel:
-        st.caption("Trades the predicted inflation surprise from the close before the release to the release-day close. 'Actual surprise' uses the print itself: the best any forecast could do, not an achievable result.")
-        legs_all = {k: v for k, v in meta.get("announcement_legs", {}).items() if not k.startswith("Basket")}
-        c0, c1, c2 = st.columns([1, 1.4, 2])
-        tg = c0.radio("Target", [t for t in TARGETS if f"{t}: predicted surprise, with FSBI (pp)" in SIG], key="rel_target")
-        source = c1.radio("Signal", ["Model with FSBI", "Model without FSBI", "Actual surprise (look-ahead upper bound)"], key="rel_source")
-        leg_pick = c2.multiselect("Trades (taken as shown if inflation is predicted HOT, reversed if COOL)", list(legs_all), default=list(legs_all), key="rel_legs")
-        col = {"Model with FSBI": f"{tg}: predicted surprise, with FSBI (pp)", "Model without FSBI": f"{tg}: predicted surprise, no FSBI (pp)", "Actual surprise (look-ahead upper bound)": f"{tg}: actual surprise, look-ahead (pp)"}[source]
-        window = f"Day before {tg} to {tg} release"; W = piv(WRET[WRET.window == window], "date", "ticker", "ret")
-        book = {}
-        for lg in leg_pick:
-            for a, w in legs_all[lg].items():
-                book[a] = book.get(a, 0.0) + w / len(leg_pick)
-        if col not in SIG or not book or not set(book) <= set(W.columns):
-            empty_note("Signal or returns not available for this selection.")
-        else:
-            s = SIG.set_index("date")[col].dropna(); s = s[(s.index >= t0) & (s.index <= t1)]
-            unit = (W[list(book)] * pd.Series(book)).sum(axis=1, min_count=len(book)); d = pd.concat([s.rename("s"), unit.rename("u")], axis=1).dropna()
-            pos = np.sign(d.s).where(d.s.abs() > THRESH, 0.0); pnl = (pos * d.u - 2 * COST * sum(abs(v) for v in book.values()) * pos.abs()) * POSITION; tr = pnl[pos != 0]
-            cs = st.columns(6)
-            for c, (k, v) in zip(cs, [("Releases", f"{len(d)}"), ("Trades", f"{int((pos != 0).sum())}"), ("Hot / cool calls", f"{int((pos > 0).sum())} / {int((pos < 0).sum())}"), ("Total P&L", f"${pnl.sum():+,.0f}"),
-                                      ("Win rate", f"{(tr > 0).mean():.0%}" if len(tr) else "–"), ("Average per trade", f"${tr.mean():+,.0f}" if len(tr) else "–")]):
-                c.metric(k, v)
-            if len(d):
-                fig = go.Figure([go.Bar(x=d.index, y=pnl, name="P&L per release", marker_color=np.where(pnl >= 0, TEAL, RED)), go.Scatter(x=d.index, y=pnl.cumsum(), name="cumulative", line=dict(color=INK, width=2))])
-                show(time_axes(fig), height=400, title=f"{tg}: {source.lower()}, ${POSITION:,.0f} per trade", yaxis_title="$")
-                with st.expander("Release by release"):
-                    st.dataframe(pd.DataFrame({"predicted surprise (pp)": d.s, "call": pos.map({1.0: "HOT", -1.0: "COOL", 0.0: "no trade"}), "trade return (%)": 100 * d.u, "P&L ($)": pnl}).round(3), **WIDE)
     with tab_xs:
+        st.caption("FSBI ranks a set of assets each month; hold the strongest and sell the weakest until the next FSBI day: the template for the cross-sectional strategies (for example families C and D).")
         if XS.empty:
             empty_note("No sector rotation signals in this export.")
         else:
@@ -1015,42 +1095,33 @@ elif page.startswith("5"):
                 for c, (k, v) in zip(cs, [("Months", f"{len(ls)}"), ("Average month", f"{1e4 * ls.mean():+.1f} bp"), ("Win rate", f"{(ls > 0).mean():.0%}"), ("Sharpe", fnum(mm.get("Sharpe"))), ("Average IC", f"{icx.mean():+.3f}")]):
                     c.metric(k, v)
                 show(time_axes(px.line(((1 + ls).cumprod() - 1) * POSITION, labels={"value": "$"}, title=f"Long-short cumulative P&L on ${POSITION:,.0f}", color_discrete_sequence=[ORANGE])).update_traces(showlegend=False), height=320)
-# ================================================================== 6. findings
-else:
-    header("Findings", "The results presented to Fiserv: exploratory analysis, inflation prediction, trading implications and future considerations.")
-    LBD = D["lb"]
-    if has(LBD):
-        hp = LBD["Holm p"] if "Holm p" in LBD else pd.Series(dtype=float); bp = LBD["bootstrap p"] if "bootstrap p" in LBD else pd.Series(dtype=float)
-        c = st.columns(4)
-        c[0].metric("Strategies tested", f"{len(LBD)}"); c[1].metric("Positive Sharpe", f"{int((LBD.Sharpe > 0).sum())}")
-        c[2].metric("p < 0.10 before adjustment", f"{int((bp < 0.10).sum())}" if len(bp) else "n/a"); c[3].metric("Survive Holm", f"{int((hp < 0.10).sum())}" if len(hp) else "n/a")
-        st.caption("Counts from the current export (design period); they update with each notebook run.")
-    st.markdown(f"""
-**Key question.** Can the Fiserv Small Business Index generate meaningful inflation forecasts and trading signals?
-
-#### Exploratory analysis
-- Raw spending is strongly seasonal (about 8 to 9% below trend in January and February, 4 to 6% above it from May to August), so every model uses the seasonally adjusted series.
-- The COVID months inflate FSBI's link to activity and hide its link to prices. With COVID excluded, the FSBI **ticket** has the highest correlation with inflation (about 0.30 to 0.33).
-- Sector and regional tickets track their own CPI: the gas-station ticket correlates **0.88** with CPI gasoline; ticket growth is the best regional match (Northeast 0.34, South 0.31).
-
-#### Inflation prediction
-- Benchmarks are hard to beat: in the live months Kalshi beats the Cleveland nowcast (RMSE ratio 0.79 CPI, 0.82 core CPI, 0.95 core PCE).
-- Forecasting the **surprise over the nowcast** works better than forecasting inflation outright: the online-selected forecast lowers CPI RMSE by 19% before the holdout and **21% live**, core CPI by 10% live; no gain for PCE.
-- The selected CPI forecast leans on the Kalshi gap (42%) and the FSBI gas-station ticket (19%). FSBI carries 30% of CPI importance and more for PCE, but importance is not accuracy.
-
-#### Trading implications
-- 58 strategies in 12 families: 37 positive Sharpe, 10 with p < 0.10 before adjustment (about 6 expected by luck), **2 survive Holm** (J1, E7) and none passes White's reality check.
-- **Luck Sharpe 1.29**: the best Sharpe expected from about 18 independent no-skill strategies. E7 (Sharpe 1.20, placebo p = 0.016) is the most credible; J1 (1.44) rests on 9 trades.
-- Return rankings favour the volatile Kalshi contracts (44 to 49% in 18 months, drawdowns of 25 to 28%). A short history and 58 tests limit power: non-significant is inconclusive, not proof of no edge.
-
-#### Future considerations
-- **Combining strategies:** about 18 independent bets; the return-maximizing portfolio had the best live Sharpe in the presented run.
-- **Inverse strategies:** 21 of 58 had a negative design Sharpe; flipping one is a selection step and must be registered before new data arrive.
-- **Early read on activity:** retail sales at gas stations (40% lower error), auto dealers, restaurants and building materials, about ten days before the Census release; food services sales nationally.
-
-#### How to read the evidence
-- **Design vs live.** Models and strategies were chosen using months before {DESIGN_END:%B %Y}; later months are a live track record.
-- **Benchmarks.** Cleveland nowcast {'loaded' if meta.get('nowcast_loaded') else 'NOT loaded (trailing-mean fallback)'}; Kalshi markets with data: {', '.join(meta.get('kalshi_markets', [])) or 'none'}.
-- **Costs.** ETF trades pay {1e4 * meta.get('cost_per_side', 0):.0f} bp per side in the notebook's results; the labs let you change it.
-- **R²** is 1 − SSE/SST throughout and can be negative. Comparisons with and without FSBI use the Clark-West test.
-""")
+    with tab_rel:
+        st.caption("Trades the predicted inflation surprise from the close before the release to the release-day close: the template for the announcement strategies (families A and G). "
+                   "'Actual surprise' uses the print itself: the best any forecast could do, not an achievable result.")
+        legs_all = {k: v for k, v in meta.get("announcement_legs", {}).items() if not k.startswith("Basket")}
+        c0, c1, c2, c3 = st.columns([1, 1.4, 2, 1.2])
+        tg = c0.radio("Release", [t for t in TARGETS if f"{t}: predicted surprise, with FSBI (pp)" in SIG], key="rel_target")
+        source = c1.radio("Signal", ["Model with FSBI", "Model without FSBI", "Actual surprise (look-ahead upper bound)"], key="rel_source")
+        leg_pick = c2.multiselect("Trades (taken as shown if inflation is predicted HOT, reversed if COOL)", list(legs_all), default=list(legs_all), key="rel_legs")
+        THRESH = c3.slider("Minimum predicted surprise (pp)", 0.0, 0.30, float(meta.get("deadband", 0.01)), 0.01, key="thresh")
+        col = {"Model with FSBI": f"{tg}: predicted surprise, with FSBI (pp)", "Model without FSBI": f"{tg}: predicted surprise, no FSBI (pp)", "Actual surprise (look-ahead upper bound)": f"{tg}: actual surprise, look-ahead (pp)"}[source]
+        window = f"Day before {tg} to {tg} release"; W = piv(WRET[WRET.window == window], "date", "ticker", "ret")
+        book = {}
+        for lg in leg_pick:
+            for a, w in legs_all[lg].items():
+                book[a] = book.get(a, 0.0) + w / len(leg_pick)
+        if col not in SIG or not book or not set(book) <= set(W.columns):
+            empty_note("Signal or returns not available for this selection.")
+        else:
+            s = SIG.set_index("date")[col].dropna(); s = s[(s.index >= t0) & (s.index <= t1)]
+            unit = (W[list(book)] * pd.Series(book)).sum(axis=1, min_count=len(book)); d = pd.concat([s.rename("s"), unit.rename("u")], axis=1).dropna()
+            pos = np.sign(d.s).where(d.s.abs() > THRESH, 0.0); pnl = (pos * d.u - 2 * COST * sum(abs(v) for v in book.values()) * pos.abs()) * POSITION; tr = pnl[pos != 0]
+            cs = st.columns(6)
+            for c, (k, v) in zip(cs, [("Releases", f"{len(d)}"), ("Trades", f"{int((pos != 0).sum())}"), ("Hot / cool calls", f"{int((pos > 0).sum())} / {int((pos < 0).sum())}"), ("Total P&L", f"${pnl.sum():+,.0f}"),
+                                      ("Win rate", f"{(tr > 0).mean():.0%}" if len(tr) else "–"), ("Average per trade", f"${tr.mean():+,.0f}" if len(tr) else "–")]):
+                c.metric(k, v)
+            if len(d):
+                fig = go.Figure([go.Bar(x=d.index, y=pnl, name="P&L per release", marker_color=np.where(pnl >= 0, TEAL, RED)), go.Scatter(x=d.index, y=pnl.cumsum(), name="cumulative", line=dict(color=INK, width=2))])
+                show(time_axes(fig), height=400, title=f"{tg}: {source.lower()}, ${POSITION:,.0f} per trade", yaxis_title="$")
+                with st.expander("Release by release"):
+                    st.dataframe(pd.DataFrame({"predicted surprise (pp)": d.s, "call": pos.map({1.0: "HOT", -1.0: "COOL", 0.0: "no trade"}), "trade return (%)": 100 * d.u, "P&L ($)": pnl}).round(3), **WIDE)
