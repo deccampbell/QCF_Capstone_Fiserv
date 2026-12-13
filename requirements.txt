@@ -1,5 +1,5 @@
 # --- Notebook: data, forecasting, backtesting ---
-pandas>=2.1
+pandas>=2.2              # groupby(...).apply(include_groups=...) needs 2.2+
 numpy>=1.26
 scipy>=1.11
 scikit-learn>=1.3

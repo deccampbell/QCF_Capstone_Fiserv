@@ -1,62 +1,54 @@
 FSBI INFLATION & TRADING PIPELINE - USER GUIDE
 ================================================
 
-FIRST-TIME SETUP
------------------
-- Install Python 3.10 or newer.
-- From the project folder, create and activate a virtual environment:
-    python -m venv venv
-    venv\Scripts\activate        (Windows)
-    source venv/bin/activate     (Mac/Linux)
-- Install packages:
-    pip install -r requirements.txt
-- Get a free FRED API key: https://fred.stlouisfed.org/docs/api/api_key.html
-- Create a file named ".env" in the project folder with one line:
-    FRED_API_KEY=your_key_here
-  (never share or commit this file)
+1. FIRST-TIME SETUP
+--------------------
+1. Install Python 3.10 or newer.
+2. In the project folder, create and activate a virtual environment:
+     python -m venv venv
+     venv\Scripts\activate        (Windows)
+     source venv/bin/activate     (Mac/Linux)
+3. Install the packages:
+     pip install -r requirements.txt
+4. Get a free FRED API key: https://fred.stlouisfed.org/docs/api/api_key.html
+5. Create a file named ".env" in the project folder containing:
+     FRED_API_KEY=your_key_here
+   Keep this file private.
 
 
-RUNNING THE NOTEBOOK
----------------------
-- Put the two Fiserv export files in a "Data" folder next to the notebook:
-    Data/Non Inflation Adjusted.csv   (required)
-    Data/Inflation Adjusted.csv       (optional)
-- Launch Jupyter:
-    jupyter lab
-- Open FSBI_Inflation_Trading_Pipeline.ipynb
-- In the first code cell, leave FAST = False for a full run, or set FAST = True
-  for a quick end-to-end test pass.
-- Run the whole notebook: Run menu > Run All Cells
-- When it finishes, check for any red error output - there should be none.
-- Outputs are written automatically to:
-    processed/dashboard/         (feeds the dashboard)
-    processed/prediction_errors/ (forecast and trade error tables, .xlsx + .csv)
+2. ADDING NEW DATA (each new FSBI release)
+-------------------------------------------
+1. Download the latest Fiserv export.
+2. Save it in the Data folder as:
+     Data/Non Inflation Adjusted.csv
+   Replace the old file and keep this exact name.
 
 
-UPLOADING NEW DATA (each new FSBI release)
---------------------------------------------
-- Download the newest month's Fiserv exports.
-- Replace the two files in the Data folder, keeping the exact same file names:
-    Data/Non Inflation Adjusted.csv
-    Data/Inflation Adjusted.csv
-- Re-open the notebook and Run All Cells again - nothing else needs to change.
-  The forecast month, release calendar, every chart/table and the dashboard
-  all follow the newest month in the file automatically.
-- Downloaded reference data (FRED, Kalshi, prices) is cached under Data/cache
-  and only refreshed when it's older than CACHE_HOURS; if you're offline, the
-  notebook falls back to the cache.
-- Once the run finishes without errors, push the updated processed/dashboard
-  folder to wherever the hosted dashboard reads from (its repo or cloud
-  storage) so the live site picks up the refresh - see your deployment's own
-  update step.
-
-
-ACCESSING THE DASHBOARD
+3. RUNNING THE NOTEBOOK
 -------------------------
-- The dashboard is hosted online - no install or local setup needed to view it.
-- Open this address in any browser:
-    [DASHBOARD URL - fill in once deployed]
-- It updates whenever a refreshed processed/dashboard folder is pushed to the
-  host (see "Uploading new data" above); reload the page to see new numbers.
-- If the page won't load, confirm with whoever manages the hosting that the
-  latest deploy succeeded before assuming the data is wrong.
+1. Start Jupyter:
+     jupyter lab
+2. Open FSBI_Inflation_Trading_Pipeline.ipynb.
+3. Choose Run > Run All Cells.
+4. Check that no cell shows a red error.
+5. Results are saved to Data/processed/.
+6. Upload the Data/processed/dashboard folder to the dashboard host.
+
+
+4. SETTINGS (first code cell)
+-------------------------------
+1. FAST: False for a full run, True for a quick test run.
+2. HOLDOUT_START: the date that splits the two periods.
+   - Before it: the design period, used to build the models and strategies.
+   - From it on: the live period, kept separate to test them.
+3. RUN_HOLDOUT:
+   - False (default): keeps the live period separate. Use this for results.
+   - True: combines all months into one period. Use only for a final refit.
+4. COVID: the months left out of the analysis. Leave as is.
+
+
+5. VIEWING THE DASHBOARD
+--------------------------
+1. Open in any browser:
+     [DASHBOARD URL - fill in once deployed]
+2. Reload the page after new results are uploaded.
